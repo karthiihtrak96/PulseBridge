@@ -1,0 +1,2 @@
+-keep class com.pulsebridge.core.** { *; }
+-keepattributes Signature,*Annotation*,EnclosingMethod,InnerClasses
