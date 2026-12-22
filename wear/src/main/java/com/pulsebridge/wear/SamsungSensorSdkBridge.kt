@@ -9,13 +9,18 @@ import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Runtime-safe reflection bridge to Samsung Health Sensor SDK v1.4.x.
+ * Runtime-safe reflection bridge to Samsung Health Sensor SDK v1.4.1.
  *
- * Why reflection?
- * Samsung's license forbids redistributing `samsung-health-sensor-api-*.aar` inside repos.
- * This bridge lets PulseBridge compile and run cleanly right now, and automatically unlocks
- * live 500 Hz Lead-I ECG + 100 Hz green PPG capture on Galaxy Watch 8 the moment the user
- * places the official `.aar` into `wear/libs/` and rebuilds.
+ * Verified directly against `samsung-health-sensor-api-1.4.1.aar`:
+ * - `HealthTrackingService(ConnectionListener, Context)`
+ * - `HealthTrackerType.ECG_ON_DEMAND` (500 Hz)
+ * - `ValueKey.EcgSet.LEAD_OFF` (Integer: 0 = contact, 5 = no contact)
+ * - `ValueKey.EcgSet.ECG_MV` (Float)
+ * - `ValueKey.EcgSet.PPG_GREEN` (Integer)
+ * - `HealthTrackerType.PPG_ON_DEMAND` + `PpgType.GREEN` fallback
+ *
+ * All callbacks are marshaled onto the main Looper so Compose SnapshotStateList updates
+ * from binder callbacks never race or throw ConcurrentModificationException.
  */
 class SamsungSensorSdkBridge(
     private val context: Context
@@ -33,7 +38,9 @@ class SamsungSensorSdkBridge(
     data class EcgBatch(
         val ecgMv: List<Float>,
         val ppgGreen: List<Float>,
-        val leadOff: Boolean
+        val leadOff: Boolean,
+        val firstTimestampMs: Long = 0L,
+        val lastTimestampMs: Long = 0L
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -48,6 +55,10 @@ class SamsungSensorSdkBridge(
 
     @Volatile
     var lastError: String? = null
+        private set
+
+    @Volatile
+    var platformVersion: String? = null
         private set
 
     fun isSdkPresent(): Boolean = runCatching {
@@ -96,9 +107,14 @@ class SamsungSensorSdkBridge(
                     }
                     "onConnectionFailed" -> {
                         val ex = args?.firstOrNull()
-                        val msg = ex?.toString() ?: "Unknown connection failure"
-                        state = if (msg.contains("POLICY", ignoreCase = true) ||
-                            msg.contains("2003") || msg.contains("AUTHORIZ", ignoreCase = true)
+                        val code = runCatching {
+                            ex?.javaClass?.getMethod("getErrorCode")?.invoke(ex) as? Int
+                        }.getOrNull()
+                        val detail = ex?.let { it.javaClass.getMethod("getMessage").invoke(it) as? String ?: it.toString() }
+                            ?: "Unknown connection failure"
+                        val msg = if (code != null) "Code $code: $detail" else detail
+                        state = if (detail.contains("POLICY", ignoreCase = true) ||
+                            detail.contains("2003") || detail.contains("AUTHORIZ", ignoreCase = true)
                         ) {
                             SdkState.POLICY_OR_DEV_MODE_ERROR
                         } else {
@@ -134,6 +150,9 @@ class SamsungSensorSdkBridge(
     private fun checkSupportsEcg(): Boolean = runCatching {
         val svc = serviceInstance ?: return false
         val cap = svc.javaClass.getMethod("getTrackingCapability").invoke(svc) ?: return false
+        platformVersion = runCatching {
+            cap.javaClass.getMethod("getVersion").invoke(cap) as? String
+        }.getOrNull()
         val types = cap.javaClass.getMethod("getSupportHealthTrackerTypes").invoke(cap) as? List<*> ?: return false
         types.any { it.toString() == "ECG_ON_DEMAND" }
     }.getOrDefault(false)
@@ -166,6 +185,9 @@ class SamsungSensorSdkBridge(
 
             val eventListenerCls = Class.forName(CLS_EVENT_LISTENER)
             val valueKeyCls = Class.forName(CLS_VALUE_KEY)
+            val dataPointCls = Class.forName(CLS_DATA_POINT)
+            val getValMethod = dataPointCls.getMethod("getValue", valueKeyCls)
+            val getTsMethod = dataPointCls.getMethod("getTimestamp")
 
             val ecgListenerProxy = Proxy.newProxyInstance(
                 eventListenerCls.classLoader,
@@ -178,48 +200,52 @@ class SamsungSensorSdkBridge(
                         val ecgValues = ArrayList<Float>(list.size)
                         val ppgValues = ArrayList<Float>(list.size)
                         var leadOff = false
+                        var firstTs = 0L
+                        var lastTs = 0L
                         for (dp in list) {
                             dp ?: continue
-                            val getVal = dp.javaClass.getMethod("getValue", valueKeyCls)
-                            val lead = (getVal.invoke(dp, keyLeadOff) as? Number)?.toInt() ?: 0
-                            // Per Samsung ECG Monitor sample: 0 = electrodes in contact, 5 = no contact
+                            val ts = (getTsMethod.invoke(dp) as? Number)?.toLong() ?: 0L
+                            if (firstTs == 0L && ts > 0L) firstTs = ts
+                            if (ts > lastTs) lastTs = ts
+                            val lead = (getValMethod.invoke(dp, keyLeadOff) as? Number)?.toInt() ?: 0
+                            // Samsung ECG Monitor spec: 0 = electrodes in contact, 5 = no contact
                             if (lead == 5) {
                                 leadOff = true
                                 continue
                             }
-                            val mv = (getVal.invoke(dp, keyEcgMv) as? Number)?.toFloat() ?: continue
+                            val mv = (getValMethod.invoke(dp, keyEcgMv) as? Number)?.toFloat() ?: continue
                             ecgValues.add(mv)
                             if (keyEcgPpgGreen != null) {
-                                val ppg = (getVal.invoke(dp, keyEcgPpgGreen) as? Number)?.toFloat()
+                                val ppg = (getValMethod.invoke(dp, keyEcgPpgGreen) as? Number)?.toFloat()
                                 if (ppg != null && ppg != 0f) ppgValues.add(ppg)
                             }
                         }
-                        onBatch(EcgBatch(ecgValues, ppgValues, leadOff))
+                        val batch = EcgBatch(ecgValues, ppgValues, leadOff, firstTs, lastTs)
+                        mainHandler.post { if (isTracking.get()) onBatch(batch) }
                     }
                     "onError" -> {
                         val err = args?.firstOrNull()?.toString() ?: "Tracker error"
-                        onError(err)
+                        mainHandler.post { onError(err) }
                     }
                 }
                 null
             }
 
+            isTracking.set(true)
             ecgTrackerLocal.javaClass
                 .getMethod("setEventListener", eventListenerCls)
                 .invoke(ecgTrackerLocal, ecgListenerProxy)
 
-            // If EcgSet.PPG_GREEN is unavailable on this firmware/SDK, optionally start PPG_ON_DEMAND
             if (keyEcgPpgGreen == null) {
                 runCatching {
-                    startSeparatePpgOnDemand(svc, trackerTypeCls, eventListenerCls, valueKeyCls, onBatch)
+                    startSeparatePpgOnDemand(svc, trackerTypeCls, eventListenerCls, valueKeyCls, dataPointCls, onBatch)
                 }.onFailure {
                     Log.w(TAG, "PPG_ON_DEMAND fallback unavailable: ${it.message}")
                 }
             }
-
-            isTracking.set(true)
             true
         }.getOrElse { err ->
+            isTracking.set(false)
             Log.e(TAG, "Failed to start ECG tracking", err)
             onError(err.message ?: err.javaClass.simpleName)
             false
@@ -231,6 +257,7 @@ class SamsungSensorSdkBridge(
         trackerTypeCls: Class<*>,
         eventListenerCls: Class<*>,
         valueKeyCls: Class<*>,
+        dataPointCls: Class<*>,
         onBatch: (EcgBatch) -> Unit
     ) {
         val ppgTypeEnumCls = Class.forName(CLS_PPG_TYPE)
@@ -243,6 +270,7 @@ class SamsungSensorSdkBridge(
 
         val ppgSetCls = Class.forName(CLS_VALUE_KEY_PPG)
         val keyGreen = ppgSetCls.getField("PPG_GREEN").get(null)
+        val getValMethod = dataPointCls.getMethod("getValue", valueKeyCls)
 
         val ppgListener = Proxy.newProxyInstance(
             eventListenerCls.classLoader,
@@ -253,10 +281,12 @@ class SamsungSensorSdkBridge(
                 val vals = ArrayList<Float>(list.size)
                 for (dp in list) {
                     dp ?: continue
-                    val v = (dp.javaClass.getMethod("getValue", valueKeyCls).invoke(dp, keyGreen) as? Number)?.toFloat()
-                    if (v != null) vals.add(v)
+                    val v = (getValMethod.invoke(dp, keyGreen) as? Number)?.toFloat()
+                    if (v != null && v != 0f) vals.add(v)
                 }
-                if (vals.isNotEmpty()) onBatch(EcgBatch(emptyList(), vals, false))
+                if (vals.isNotEmpty()) {
+                    mainHandler.post { if (isTracking.get()) onBatch(EcgBatch(emptyList(), vals, false)) }
+                }
             }
             null
         }
@@ -290,6 +320,7 @@ class SamsungSensorSdkBridge(
         private const val CLS_EVENT_LISTENER = "com.samsung.android.service.health.tracking.HealthTracker\$TrackerEventListener"
         private const val CLS_TRACKER_TYPE = "com.samsung.android.service.health.tracking.data.HealthTrackerType"
         private const val CLS_PPG_TYPE = "com.samsung.android.service.health.tracking.data.PpgType"
+        private const val CLS_DATA_POINT = "com.samsung.android.service.health.tracking.data.DataPoint"
         private const val CLS_VALUE_KEY = "com.samsung.android.service.health.tracking.data.ValueKey"
         private const val CLS_VALUE_KEY_ECG = "com.samsung.android.service.health.tracking.data.ValueKey\$EcgSet"
         private const val CLS_VALUE_KEY_PPG = "com.samsung.android.service.health.tracking.data.ValueKey\$PpgSet"

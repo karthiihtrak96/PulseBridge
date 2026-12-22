@@ -434,8 +434,9 @@ private fun PulseBridgeWatchApp(
                 ) {
                     item { Text("Diagnostics", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
                     item {
+                        val ver = sdkBridge.platformVersion?.let { " (v$it)" } ?: ""
                         Text(
-                            text = "Sensor SDK: $sdkState",
+                            text = "Sensor SDK: $sdkState$ver",
                             fontSize = 10.sp,
                             color = if (sdkState == SamsungSensorSdkBridge.SdkState.CONNECTED) EcgGreen else BpAmber,
                             textAlign = TextAlign.Center
@@ -675,14 +676,23 @@ private fun buildSession(
     ppg: FloatArray,
     durationSec: Int,
     origin: DataOrigin,
-    calibration: BpCalibrationModel?
+    calibration: BpCalibrationModel?,
+    ecgSampleRateHz: Int = 500
 ): EcgSession {
-    val analysis = EcgAnalyzer.analyze(ecg, sampleRateHz = 500, mainsFrequencyHz = 50)
+    val analysis = EcgAnalyzer.analyze(ecg, sampleRateHz = ecgSampleRateHz, mainsFrequencyHz = 50)
+    // Galaxy Watch 8 SDK may deliver EcgSet.PPG_GREEN at 100 Hz or duplicated alongside 500 Hz ECG.
+    // Infer the effective PPG rate from the sample-count ratio so PAT timing stays exact.
+    val inferredPpgFs = if (ecg.isNotEmpty() && ppg.size >= 30) {
+        val ratio = ppg.size.toDouble() / ecg.size.toDouble()
+        (ecgSampleRateHz * ratio).toInt().coerceIn(20, 500)
+    } else {
+        100
+    }
     val patMs = PatBpEstimator.extractMedianPatMs(
         rPeakIndices = analysis.rPeakIndices,
-        ecgSampleRateHz = 500,
+        ecgSampleRateHz = ecgSampleRateHz,
         ppgSamples = ppg,
-        ppgSampleRateHz = 100
+        ppgSampleRateHz = inferredPpgFs
     )
     val estBp = if (patMs != null && calibration != null && !calibration.isExpired()) {
         PatBpEstimator.estimate(patMs, calibration)
@@ -692,8 +702,8 @@ private fun buildSession(
         id = "ecg-${UUID.randomUUID().toString().take(8)}",
         timestampEpochMs = System.currentTimeMillis(),
         durationSec = durationSec,
-        sampleRateHz = 500,
-        ppgSampleRateHz = 100,
+        sampleRateHz = ecgSampleRateHz,
+        ppgSampleRateHz = inferredPpgFs,
         origin = origin,
         wrist = "Left",
         samplesMv = analysis.filteredSamplesMv.toList(),
