@@ -192,9 +192,10 @@ private fun PulseBridgeWatchApp(
         calibration = WearSyncStore.loadCalibration(context)
     }
 
-    // Standard Android HR listener for quick live BPM on the watch home screen
-    DisposableEffect(hasPermissions) {
-        if (!hasPermissions) return@DisposableEffect onDispose {}
+    // Standard Android HR listener for quick live BPM on the watch home screen only.
+    // Release it during ECG_ON_DEMAND recording to avoid BioActive sensor contention.
+    DisposableEffect(hasPermissions, screen) {
+        if (!hasPermissions || screen != WatchScreen.HOME) return@DisposableEffect onDispose {}
         val sm = context.getSystemService(SensorManager::class.java)
         val hrSensor = sm?.getDefaultSensor(Sensor.TYPE_HEART_RATE)
         val listener = object : SensorEventListener {
@@ -510,17 +511,26 @@ private fun RecordingScreen(
     onComplete: (EcgSession) -> Unit
 ) {
     val totalSec = 30
+    val targetSamples = totalSec * 500
     var elapsedSec by remember { mutableIntStateOf(0) }
     var progress by remember { mutableFloatStateOf(0f) }
-    var leadOff by remember { mutableStateOf(false) }
+    var leadOff by remember { mutableStateOf(true) }
+    var lastLeadCode by remember { mutableIntStateOf(-1) }
+    var totalPackets by remember { mutableIntStateOf(0) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     val rawEcg = remember { mutableStateListOf<Float>() }
     val rawPpg = remember { mutableStateListOf<Float>() }
     val previewTrace = remember { mutableStateListOf<Float>() }
 
+    DisposableEffect(Unit) {
+        onDispose { if (!demoMode) sdkBridge.stopTracking() }
+    }
+
     LaunchedEffect(demoMode) {
         if (demoMode) {
+            leadOff = false
+            lastLeadCode = 0
             val synth = WaveformGenerator.generate(
                 durationSec = totalSec,
                 targetBpm = 70 + (System.currentTimeMillis() % 11).toInt(),
@@ -528,7 +538,6 @@ private fun RecordingScreen(
                 injectedPatMs = 238.0 + (System.currentTimeMillis() % 18).toDouble(),
                 seed = System.currentTimeMillis()
             )
-            // Stream smoothly over 10 seconds in demo mode (feels crisp on watch) so user doesn't wait 30s
             val steps = 100
             val ecgStep = synth.ecgSamplesMv.size / steps
             val ppgStep = synth.ppgSamples.size / steps
@@ -541,7 +550,6 @@ private fun RecordingScreen(
                 val pEnd = minOf(synth.ppgSamples.size, pStart + ppgStep)
                 for (j in pStart until pEnd) rawPpg.add(synth.ppgSamples[j])
 
-                // Keep trailing ~150 points for smooth sweep canvas
                 for (j in eStart until eEnd step 6) {
                     previewTrace.add(synth.ecgSamplesMv[j])
                     if (previewTrace.size > 120) previewTrace.removeAt(0)
@@ -563,8 +571,11 @@ private fun RecordingScreen(
         } else {
             val started = sdkBridge.startEcgAndPpg(
                 onBatch = { batch ->
+                    if (batch.lastLeadCode >= 0) lastLeadCode = batch.lastLeadCode
+                    totalPackets += batch.totalReceived
                     leadOff = batch.leadOff
-                    if (!batch.leadOff && batch.ecgMv.isNotEmpty()) {
+                    // Keep valid samples even if part of the batch flickered off
+                    if (batch.ecgMv.isNotEmpty()) {
                         rawEcg.addAll(batch.ecgMv)
                         rawPpg.addAll(batch.ppgGreen)
                         previewTrace.addAll(batch.ecgMv.filterIndexed { idx, _ -> idx % 5 == 0 })
@@ -574,21 +585,25 @@ private fun RecordingScreen(
                 onError = { err -> errorMsg = err }
             )
             if (!started) return@LaunchedEffect
-            for (tick in 1..totalSec * 5) {
+            // Only complete once 30 seconds (15,000 valid samples) are recorded,
+            // or user taps Stop. Pause progress whenever lead is off!
+            while (rawEcg.size < targetSamples && errorMsg == null) {
                 delay(200)
-                progress = tick.toFloat() / (totalSec * 5)
-                elapsedSec = tick / 5
+                progress = (rawEcg.size.toFloat() / targetSamples).coerceIn(0f, 1f)
+                elapsedSec = (rawEcg.size / 500).coerceAtMost(totalSec)
             }
             sdkBridge.stopTracking()
-            onComplete(
-                buildSession(
-                    ecg = rawEcg.toFloatArray(),
-                    ppg = rawPpg.toFloatArray(),
-                    durationSec = totalSec,
-                    origin = DataOrigin.SAMSUNG_SENSOR_SDK,
-                    calibration = calibration
+            if (rawEcg.size >= 500) {
+                onComplete(
+                    buildSession(
+                        ecg = rawEcg.toFloatArray(),
+                        ppg = rawPpg.toFloatArray(),
+                        durationSec = (rawEcg.size / 500).coerceAtLeast(1),
+                        origin = DataOrigin.SAMSUNG_SENSOR_SDK,
+                        calibration = calibration
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -604,12 +619,16 @@ private fun RecordingScreen(
         )
 
         Column(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 22.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = if (demoMode) "DEMO · ${totalSec - elapsedSec}s" else "${totalSec - elapsedSec}s left",
+                text = when {
+                    demoMode -> "DEMO · ${totalSec - elapsedSec}s"
+                    rawEcg.isEmpty() && leadOff -> "Waiting for contact"
+                    else -> "${totalSec - elapsedSec}s left"
+                },
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 color = ringColor
@@ -619,7 +638,7 @@ private fun RecordingScreen(
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(50.dp)
                     .background(Color(0xFF0A0F18), RoundedCornerShape(8.dp))
                     .padding(vertical = 4.dp)
             ) {
@@ -648,7 +667,7 @@ private fun RecordingScreen(
                 Text(
                     text = when {
                         errorMsg != null -> errorMsg!!
-                        leadOff -> "Touch top button"
+                        leadOff -> "Rest finger on top button"
                         demoMode -> "Simulating ECG + PPG"
                         else -> "Keep finger still"
                     },
@@ -656,6 +675,14 @@ private fun RecordingScreen(
                     color = if (leadOff || errorMsg != null) AlertRed else MutedText,
                     textAlign = TextAlign.Center
                 )
+                if (!demoMode) {
+                    Text(
+                        text = "lead=$lastLeadCode · valid=${rawEcg.size} · raw=$totalPackets",
+                        fontSize = 8.sp,
+                        color = MutedText.copy(alpha = 0.85f),
+                        textAlign = TextAlign.Center
+                    )
+                }
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.Center) {
                     Button(

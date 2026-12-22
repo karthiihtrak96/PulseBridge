@@ -39,6 +39,8 @@ class SamsungSensorSdkBridge(
         val ecgMv: List<Float>,
         val ppgGreen: List<Float>,
         val leadOff: Boolean,
+        val lastLeadCode: Int = -1,
+        val totalReceived: Int = 0,
         val firstTimestampMs: Long = 0L,
         val lastTimestampMs: Long = 0L
     )
@@ -199,7 +201,7 @@ class SamsungSensorSdkBridge(
                         if (list.isEmpty()) return@newProxyInstance null
                         val ecgValues = ArrayList<Float>(list.size)
                         val ppgValues = ArrayList<Float>(list.size)
-                        var leadOff = false
+                        var lastLeadCode = -1
                         var firstTs = 0L
                         var lastTs = 0L
                         for (dp in list) {
@@ -208,11 +210,9 @@ class SamsungSensorSdkBridge(
                             if (firstTs == 0L && ts > 0L) firstTs = ts
                             if (ts > lastTs) lastTs = ts
                             val lead = (getValMethod.invoke(dp, keyLeadOff) as? Number)?.toInt() ?: 0
+                            lastLeadCode = lead
                             // Samsung ECG Monitor spec: 0 = electrodes in contact, 5 = no contact
-                            if (lead == 5) {
-                                leadOff = true
-                                continue
-                            }
+                            if (lead == 5) continue
                             val mv = (getValMethod.invoke(dp, keyEcgMv) as? Number)?.toFloat() ?: continue
                             ecgValues.add(mv)
                             if (keyEcgPpgGreen != null) {
@@ -220,7 +220,17 @@ class SamsungSensorSdkBridge(
                                 if (ppg != null && ppg != 0f) ppgValues.add(ppg)
                             }
                         }
-                        val batch = EcgBatch(ecgValues, ppgValues, leadOff, firstTs, lastTs)
+                        // Only flag leadOff when the batch yielded NO valid contact samples (or ended off)
+                        val batchLeadOff = ecgValues.isEmpty() || lastLeadCode == 5
+                        val batch = EcgBatch(
+                            ecgMv = ecgValues,
+                            ppgGreen = ppgValues,
+                            leadOff = batchLeadOff,
+                            lastLeadCode = lastLeadCode,
+                            totalReceived = list.size,
+                            firstTimestampMs = firstTs,
+                            lastTimestampMs = lastTs
+                        )
                         mainHandler.post { if (isTracking.get()) onBatch(batch) }
                     }
                     "onError" -> {
