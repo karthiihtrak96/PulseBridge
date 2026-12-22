@@ -1,0 +1,712 @@
+package com.pulsebridge.wear
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Build
+import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
+import androidx.wear.compose.material.Button
+import androidx.wear.compose.material.ButtonDefaults
+import androidx.wear.compose.material.Chip
+import androidx.wear.compose.material.ChipDefaults
+import androidx.wear.compose.material.CircularProgressIndicator
+import androidx.wear.compose.material.MaterialTheme
+import androidx.wear.compose.material.Text
+import androidx.wear.compose.material.TimeText
+import com.pulsebridge.core.BpCalibrationModel
+import com.pulsebridge.core.DataOrigin
+import com.pulsebridge.core.EcgAnalyzer
+import com.pulsebridge.core.EcgSession
+import com.pulsebridge.core.PatBpEstimator
+import com.pulsebridge.core.RhythmStatus
+import com.pulsebridge.core.WaveformGenerator
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.Locale
+import java.util.UUID
+
+private val EcgGreen = Color(0xFF10B981)
+private val BpAmber = Color(0xFFF59E0B)
+private val SurfaceDark = Color(0xFF141C2B)
+private val MutedText = Color(0xFF94A3B8)
+private val AlertRed = Color(0xFFF43F5E)
+
+private enum class WatchScreen { HOME, RECORDING, RESULT, STATUS }
+
+class MainActivity : ComponentActivity() {
+
+    private lateinit var sdkBridge: SamsungSensorSdkBridge
+    private var sdkState by mutableStateOf(SamsungSensorSdkBridge.SdkState.AAR_MISSING)
+    private var sdkMessage by mutableStateOf<String?>(null)
+    private var hasPermissions by mutableStateOf(false)
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        hasPermissions = results.values.any { it } || hasBodySensorsPermission()
+        if (hasPermissions) {
+            connectSdk()
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        sdkBridge = SamsungSensorSdkBridge(this)
+        sdkState = sdkBridge.state
+        hasPermissions = hasBodySensorsPermission()
+        if (hasPermissions && sdkBridge.isSdkPresent()) {
+            connectSdk()
+        }
+
+        setContent {
+            MaterialTheme {
+                PulseBridgeWatchApp(
+                    sdkBridge = sdkBridge,
+                    sdkState = sdkState,
+                    sdkMessage = sdkMessage,
+                    hasPermissions = hasPermissions,
+                    onRequestPermissions = { requestSensorPermissions() },
+                    onReconnectSdk = { connectSdk() },
+                    onHaptic = { vibratePulse() }
+                )
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        sdkBridge.disconnect()
+    }
+
+    private fun requiredPermissions(): Array<String> {
+        val list = mutableListOf(
+            Manifest.permission.BODY_SENSORS,
+            Manifest.permission.ACTIVITY_RECOGNITION,
+            "com.samsung.android.hardware.sensormanager.permission.READ_ADDITIONAL_HEALTH_DATA"
+        )
+        if (Build.VERSION.SDK_INT >= 36) {
+            list.add("android.permission.health.READ_HEART_RATE")
+        }
+        return list.toTypedArray()
+    }
+
+    private fun hasBodySensorsPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.BODY_SENSORS) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestSensorPermissions() {
+        permissionLauncher.launch(requiredPermissions())
+    }
+
+    private fun connectSdk() {
+        sdkBridge.connect(this) { state, msg ->
+            sdkState = state
+            sdkMessage = msg
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun vibratePulse() {
+        runCatching {
+            val vib = getSystemService(VIBRATOR_SERVICE) as? Vibrator ?: return
+            vib.vibrate(VibrationEffect.createOneShot(45, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
+    }
+}
+
+@Composable
+private fun PulseBridgeWatchApp(
+    sdkBridge: SamsungSensorSdkBridge,
+    sdkState: SamsungSensorSdkBridge.SdkState,
+    sdkMessage: String?,
+    hasPermissions: Boolean,
+    onRequestPermissions: () -> Unit,
+    onReconnectSdk: () -> Unit,
+    onHaptic: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var screen by remember { mutableStateOf(WatchScreen.HOME) }
+    var activeModeDemo by remember { mutableStateOf(false) }
+    var focusBp by remember { mutableStateOf(false) }
+    var lastSession by remember { mutableStateOf<EcgSession?>(null) }
+    var syncStatus by remember { mutableStateOf("") }
+    var phoneName by remember { mutableStateOf<String?>(null) }
+    var calibration by remember { mutableStateOf<BpCalibrationModel?>(WearSyncStore.loadCalibration(context)) }
+    var liveHrBpm by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        phoneName = WearSyncStore.connectedPhoneName(context)
+        calibration = WearSyncStore.loadCalibration(context)
+    }
+
+    // Standard Android HR listener for quick live BPM on the watch home screen
+    DisposableEffect(hasPermissions) {
+        if (!hasPermissions) return@DisposableEffect onDispose {}
+        val sm = context.getSystemService(SensorManager::class.java)
+        val hrSensor = sm?.getDefaultSensor(Sensor.TYPE_HEART_RATE)
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent?) {
+                val bpm = event?.values?.firstOrNull()?.toInt() ?: 0
+                if (bpm in 30..220) liveHrBpm = bpm
+            }
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        if (hrSensor != null) {
+            sm.registerListener(listener, hrSensor, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+        onDispose { sm?.unregisterListener(listener) }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        when (screen) {
+            WatchScreen.HOME -> {
+                TimeText()
+                ScalingLazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 28.dp, bottom = 24.dp, start = 12.dp, end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    item {
+                        Text(
+                            text = "PulseBridge",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = EcgGreen
+                        )
+                    }
+                    item {
+                        val badge = when (sdkState) {
+                            SamsungSensorSdkBridge.SdkState.CONNECTED -> "SENSOR SDK READY"
+                            SamsungSensorSdkBridge.SdkState.AAR_MISSING -> "DEMO MODE (NO SDK)"
+                            else -> sdkState.name.replace('_', ' ')
+                        }
+                        Text(
+                            text = if (liveHrBpm > 0) "$badge · $liveHrBpm BPM" else badge,
+                            fontSize = 9.sp,
+                            color = MutedText,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    item {
+                        Chip(
+                            onClick = {
+                                onHaptic()
+                                activeModeDemo = sdkState != SamsungSensorSdkBridge.SdkState.CONNECTED
+                                focusBp = false
+                                screen = WatchScreen.RECORDING
+                            },
+                            label = {
+                                Text(
+                                    if (sdkState == SamsungSensorSdkBridge.SdkState.CONNECTED) "Record ECG (30s)"
+                                    else "Demo ECG (30s)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            secondaryLabel = {
+                                Text("500 Hz Lead I + HRV", fontSize = 9.sp, color = Color(0xFFD1FAE5))
+                            },
+                            colors = ChipDefaults.primaryChipColors(
+                                backgroundColor = Color(0xFF065F46),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    item {
+                        Chip(
+                            onClick = {
+                                onHaptic()
+                                activeModeDemo = sdkState != SamsungSensorSdkBridge.SdkState.CONNECTED
+                                focusBp = true
+                                screen = WatchScreen.RECORDING
+                            },
+                            label = {
+                                Text("Estimate BP (PAT)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            },
+                            secondaryLabel = {
+                                val calLabel = when {
+                                    calibration == null -> "Needs cuff calibration"
+                                    calibration!!.isExpired() -> "Calibration expired"
+                                    else -> "${calibration!!.daysRemaining()}d left · Experimental"
+                                }
+                                Text(calLabel, fontSize = 9.sp, color = Color(0xFFFEF3C7))
+                            },
+                            colors = ChipDefaults.primaryChipColors(
+                                backgroundColor = Color(0xFF78350F),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    item {
+                        Chip(
+                            onClick = { screen = WatchScreen.STATUS },
+                            label = { Text("Watch Setup", fontSize = 12.sp) },
+                            secondaryLabel = {
+                                Text(
+                                    phoneName?.let { "Linked: $it" } ?: "Open status & permissions",
+                                    fontSize = 9.sp,
+                                    color = MutedText
+                                )
+                            },
+                            colors = ChipDefaults.secondaryChipColors(backgroundColor = SurfaceDark),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
+            WatchScreen.RECORDING -> {
+                RecordingScreen(
+                    sdkBridge = sdkBridge,
+                    demoMode = activeModeDemo,
+                    focusBp = focusBp,
+                    calibration = calibration,
+                    onCancel = {
+                        sdkBridge.stopTracking()
+                        screen = WatchScreen.HOME
+                    },
+                    onComplete = { session ->
+                        onHaptic()
+                        lastSession = session
+                        syncStatus = "Syncing to OnePlus..."
+                        screen = WatchScreen.RESULT
+                        scope.launch {
+                            val res = WearSyncStore.sendSessionToPhone(context, session)
+                            syncStatus = res.fold(
+                                onSuccess = { count ->
+                                    if (count > 0) "Synced to OnePlus 13S"
+                                    else "Queued offline (phone disconnected)"
+                                },
+                                onFailure = { "Saved locally (${it.message})" }
+                            )
+                        }
+                    }
+                )
+            }
+
+            WatchScreen.RESULT -> {
+                val s = lastSession
+                ScalingLazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 24.dp, bottom = 24.dp, start = 14.dp, end = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (s != null) {
+                        item {
+                            Text(
+                                text = if (s.origin == DataOrigin.DEMO_SIMULATION) "DEMO RESULT" else "RECORDED",
+                                fontSize = 9.sp,
+                                color = if (s.origin == DataOrigin.DEMO_SIMULATION) BpAmber else EcgGreen,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        item {
+                            Text(
+                                text = if (focusBp && s.estimatedSystolic != null && s.estimatedDiastolic != null) {
+                                    "${s.estimatedSystolic}/${s.estimatedDiastolic}"
+                                } else {
+                                    "${s.heartRateBpm} BPM"
+                                },
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (focusBp) BpAmber else Color.White
+                            )
+                        }
+                        item {
+                            Text(
+                                text = if (focusBp && s.estimatedSystolic != null) "mmHg (PAT Est.) · ${s.heartRateBpm} BPM"
+                                else s.rhythmStatus.displayName,
+                                fontSize = 11.sp,
+                                color = when (s.rhythmStatus) {
+                                    RhythmStatus.SINUS_RHYTHM -> EcgGreen
+                                    RhythmStatus.POSSIBLE_AFIB, RhythmStatus.POOR_RECORDING -> AlertRed
+                                    else -> BpAmber
+                                },
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        item {
+                            val patStr = s.patMedianMs?.let { String.format(Locale.US, "%.0f ms", it) } ?: "—"
+                            Text(
+                                text = "RMSSD ${String.format(Locale.US, "%.0f", s.rmssdMs)}ms · PAT $patStr",
+                                fontSize = 9.sp,
+                                color = MutedText
+                            )
+                        }
+                        if (focusBp && s.estimatedSystolic == null) {
+                            item {
+                                Text(
+                                    text = "Calibrate with 3 cuff readings on OnePlus app to enable BP estimates.",
+                                    fontSize = 9.sp,
+                                    color = BpAmber,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                        item {
+                            Text(
+                                text = syncStatus,
+                                fontSize = 9.sp,
+                                color = if (syncStatus.startsWith("Synced")) EcgGreen else MutedText,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                    item {
+                        Button(
+                            onClick = { screen = WatchScreen.HOME },
+                            colors = ButtonDefaults.primaryButtonColors(backgroundColor = SurfaceDark),
+                            modifier = Modifier.padding(top = 4.dp)
+                        ) {
+                            Text("Done", fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+
+            WatchScreen.STATUS -> {
+                ScalingLazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = 24.dp, bottom = 24.dp, start = 14.dp, end = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    item { Text("Diagnostics", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+                    item {
+                        Text(
+                            text = "Sensor SDK: $sdkState",
+                            fontSize = 10.sp,
+                            color = if (sdkState == SamsungSensorSdkBridge.SdkState.CONNECTED) EcgGreen else BpAmber,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    if (!sdkMessage.isNullOrBlank()) {
+                        item {
+                            Text(sdkMessage, fontSize = 9.sp, color = MutedText, textAlign = TextAlign.Center)
+                        }
+                    }
+                    item {
+                        Text(
+                            text = "Permissions: ${if (hasPermissions) "Granted" else "Needed"}",
+                            fontSize = 10.sp,
+                            color = if (hasPermissions) EcgGreen else AlertRed
+                        )
+                    }
+                    item {
+                        Text(
+                            text = "Phone: ${phoneName ?: "Not connected"}",
+                            fontSize = 10.sp,
+                            color = MutedText
+                        )
+                    }
+                    item {
+                        Text(
+                            text = "Queued offline: ${WearSyncStore.loadPending(context).size}",
+                            fontSize = 9.sp,
+                            color = MutedText
+                        )
+                    }
+                    item {
+                        Chip(
+                            onClick = { onRequestPermissions() },
+                            label = { Text("Grant Sensors", fontSize = 11.sp) },
+                            colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF065F46)),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (sdkBridge.isSdkPresent()) {
+                        item {
+                            Chip(
+                                onClick = { onReconnectSdk() },
+                                label = { Text("Reconnect SDK", fontSize = 11.sp) },
+                                colors = ChipDefaults.secondaryChipColors(backgroundColor = SurfaceDark),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                    item {
+                        Button(
+                            onClick = { screen = WatchScreen.HOME },
+                            colors = ButtonDefaults.secondaryButtonColors(backgroundColor = SurfaceDark)
+                        ) {
+                            Text("Back", fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecordingScreen(
+    sdkBridge: SamsungSensorSdkBridge,
+    demoMode: Boolean,
+    focusBp: Boolean,
+    calibration: BpCalibrationModel?,
+    onCancel: () -> Unit,
+    onComplete: (EcgSession) -> Unit
+) {
+    val totalSec = 30
+    var elapsedSec by remember { mutableIntStateOf(0) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var leadOff by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val rawEcg = remember { mutableStateListOf<Float>() }
+    val rawPpg = remember { mutableStateListOf<Float>() }
+    val previewTrace = remember { mutableStateListOf<Float>() }
+
+    LaunchedEffect(demoMode) {
+        if (demoMode) {
+            val synth = WaveformGenerator.generate(
+                durationSec = totalSec,
+                targetBpm = 70 + (System.currentTimeMillis() % 11).toInt(),
+                irregularAfib = false,
+                injectedPatMs = 238.0 + (System.currentTimeMillis() % 18).toDouble(),
+                seed = System.currentTimeMillis()
+            )
+            // Stream smoothly over 10 seconds in demo mode (feels crisp on watch) so user doesn't wait 30s
+            val steps = 100
+            val ecgStep = synth.ecgSamplesMv.size / steps
+            val ppgStep = synth.ppgSamples.size / steps
+            for (i in 0 until steps) {
+                val eStart = i * ecgStep
+                val eEnd = minOf(synth.ecgSamplesMv.size, eStart + ecgStep)
+                for (j in eStart until eEnd) rawEcg.add(synth.ecgSamplesMv[j])
+
+                val pStart = i * ppgStep
+                val pEnd = minOf(synth.ppgSamples.size, pStart + ppgStep)
+                for (j in pStart until pEnd) rawPpg.add(synth.ppgSamples[j])
+
+                // Keep trailing ~150 points for smooth sweep canvas
+                for (j in eStart until eEnd step 6) {
+                    previewTrace.add(synth.ecgSamplesMv[j])
+                    if (previewTrace.size > 120) previewTrace.removeAt(0)
+                }
+
+                progress = (i + 1).toFloat() / steps
+                elapsedSec = ((i + 1) * totalSec) / steps
+                delay(80)
+            }
+            onComplete(
+                buildSession(
+                    ecg = rawEcg.toFloatArray(),
+                    ppg = rawPpg.toFloatArray(),
+                    durationSec = totalSec,
+                    origin = DataOrigin.DEMO_SIMULATION,
+                    calibration = calibration
+                )
+            )
+        } else {
+            val started = sdkBridge.startEcgAndPpg(
+                onBatch = { batch ->
+                    leadOff = batch.leadOff
+                    if (!batch.leadOff && batch.ecgMv.isNotEmpty()) {
+                        rawEcg.addAll(batch.ecgMv)
+                        rawPpg.addAll(batch.ppgGreen)
+                        previewTrace.addAll(batch.ecgMv.filterIndexed { idx, _ -> idx % 5 == 0 })
+                        while (previewTrace.size > 120) previewTrace.removeAt(0)
+                    }
+                },
+                onError = { err -> errorMsg = err }
+            )
+            if (!started) return@LaunchedEffect
+            for (tick in 1..totalSec * 5) {
+                delay(200)
+                progress = tick.toFloat() / (totalSec * 5)
+                elapsedSec = tick / 5
+            }
+            sdkBridge.stopTracking()
+            onComplete(
+                buildSession(
+                    ecg = rawEcg.toFloatArray(),
+                    ppg = rawPpg.toFloatArray(),
+                    durationSec = totalSec,
+                    origin = DataOrigin.SAMSUNG_SENSOR_SDK,
+                    calibration = calibration
+                )
+            )
+        }
+    }
+
+    val ringColor = if (leadOff) AlertRed else if (focusBp) BpAmber else EcgGreen
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(
+            progress = progress,
+            modifier = Modifier.fillMaxSize().padding(4.dp),
+            indicatorColor = ringColor,
+            trackColor = Color(0xFF1E293B),
+            strokeWidth = 5.dp
+        )
+
+        Column(
+            modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = if (demoMode) "DEMO · ${totalSec - elapsedSec}s" else "${totalSec - elapsedSec}s left",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = ringColor
+            )
+
+            // Live ECG sweep canvas
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .background(Color(0xFF0A0F18), RoundedCornerShape(8.dp))
+                    .padding(vertical = 4.dp)
+            ) {
+                if (previewTrace.size >= 2) {
+                    val path = Path()
+                    val stepX = size.width / (previewTrace.size - 1).coerceAtLeast(1)
+                    val midY = size.height / 2f
+                    val scaleY = size.height * 0.34f
+                    previewTrace.forEachIndexed { idx, v ->
+                        val x = idx * stepX
+                        val y = (midY - v.coerceIn(-1.5f, 1.5f) * scaleY)
+                        if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                    drawPath(path, color = ringColor, style = Stroke(width = 2.2f, cap = StrokeCap.Round))
+                } else {
+                    drawLine(
+                        color = MutedText.copy(alpha = 0.4f),
+                        start = Offset(0f, size.height / 2f),
+                        end = Offset(size.width, size.height / 2f),
+                        strokeWidth = 1.5f
+                    )
+                }
+            }
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = when {
+                        errorMsg != null -> errorMsg!!
+                        leadOff -> "Touch top button"
+                        demoMode -> "Simulating ECG + PPG"
+                        else -> "Keep finger still"
+                    },
+                    fontSize = 10.sp,
+                    color = if (leadOff || errorMsg != null) AlertRed else MutedText,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.Center) {
+                    Button(
+                        onClick = onCancel,
+                        colors = ButtonDefaults.secondaryButtonColors(backgroundColor = SurfaceDark),
+                        modifier = Modifier.size(width = 68.dp, height = 28.dp)
+                    ) {
+                        Text("Stop", fontSize = 10.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun buildSession(
+    ecg: FloatArray,
+    ppg: FloatArray,
+    durationSec: Int,
+    origin: DataOrigin,
+    calibration: BpCalibrationModel?
+): EcgSession {
+    val analysis = EcgAnalyzer.analyze(ecg, sampleRateHz = 500, mainsFrequencyHz = 50)
+    val patMs = PatBpEstimator.extractMedianPatMs(
+        rPeakIndices = analysis.rPeakIndices,
+        ecgSampleRateHz = 500,
+        ppgSamples = ppg,
+        ppgSampleRateHz = 100
+    )
+    val estBp = if (patMs != null && calibration != null && !calibration.isExpired()) {
+        PatBpEstimator.estimate(patMs, calibration)
+    } else null
+
+    return EcgSession(
+        id = "ecg-${UUID.randomUUID().toString().take(8)}",
+        timestampEpochMs = System.currentTimeMillis(),
+        durationSec = durationSec,
+        sampleRateHz = 500,
+        ppgSampleRateHz = 100,
+        origin = origin,
+        wrist = "Left",
+        samplesMv = analysis.filteredSamplesMv.toList(),
+        ppgSamples = ppg.toList(),
+        rPeakIndices = analysis.rPeakIndices,
+        heartRateBpm = analysis.heartRateBpm,
+        sdnnMs = analysis.sdnnMs,
+        rmssdMs = analysis.rmssdMs,
+        pnn50Percent = analysis.pnn50Percent,
+        signalQualityScore = analysis.signalQualityScore,
+        rhythmStatus = analysis.rhythmStatus,
+        patMedianMs = patMs,
+        estimatedSystolic = estBp?.first,
+        estimatedDiastolic = estBp?.second
+    )
+}
