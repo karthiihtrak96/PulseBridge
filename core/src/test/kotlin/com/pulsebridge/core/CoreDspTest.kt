@@ -28,6 +28,24 @@ class CoreDspTest {
     }
 
     @Test
+    fun largeDcOffsetAndInvertedPolarityStillDetectedAccurately() {
+        val capture = WaveformGenerator.generate(
+            durationSec = 30,
+            targetBpm = 68,
+            irregularAfib = false,
+            seed = 505L
+        )
+        // Simulate Galaxy Watch 8 raw ECG_MV jumping to +35 mV DC offset on touch with inverted polarity
+        val offsetInverted = FloatArray(capture.ecgSamplesMv.size) { i ->
+            35.0f - capture.ecgSamplesMv[i]
+        }
+        val result = EcgAnalyzer.analyze(offsetInverted, capture.ecgSampleRateHz, mainsFrequencyHz = 50)
+        assertEquals(RhythmStatus.SINUS_RHYTHM, result.rhythmStatus)
+        assertTrue("Expected HR near 68, got ${result.heartRateBpm}", abs(result.heartRateBpm - 68) <= 4)
+        assertTrue("Expected good quality, got ${result.signalQualityScore}", result.signalQualityScore > 0.7)
+    }
+
+    @Test
     fun highHeartRate116BpmDetected() {
         val capture = WaveformGenerator.generate(durationSec = 25, targetBpm = 116, seed = 202L)
         val result = EcgAnalyzer.analyze(capture.ecgSamplesMv, capture.ecgSampleRateHz)

@@ -79,6 +79,11 @@ class SamsungSensorSdkBridge(
             return
         }
 
+        // Cleanly release any prior service handle before reconnecting
+        if (serviceInstance != null) {
+            disconnect()
+        }
+
         state = SdkState.CONNECTING
         lastError = null
         onStateChanged(state, null)

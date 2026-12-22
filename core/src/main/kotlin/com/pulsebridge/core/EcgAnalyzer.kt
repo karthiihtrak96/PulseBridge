@@ -43,27 +43,35 @@ object EcgAnalyzer {
             )
         }
 
-        // 1. Clamp extreme electrode-pop spikes
-        val clamped = FloatArray(rawSamplesMv.size) { i ->
-            rawSamplesMv[i].coerceIn(-MAX_VALID_MV, MAX_VALID_MV)
+        // 1. Sanitize non-finite values WITHOUT clamping DC offset!
+        // Real BioActive raw ECG_MV often carries a large DC skin-electrode offset (+5 to +50 mV)
+        // when the finger touches the button; clamping before baseline removal destroys the QRS wave.
+        val sanitized = FloatArray(rawSamplesMv.size) { i ->
+            val v = rawSamplesMv[i]
+            if (v.isFinite()) v else 0f
         }
 
-        // 2. Remove baseline wander (moving average ~0.55 s window)
+        // 2. Remove DC offset & baseline wander FIRST (centered moving-average ~0.55 s window)
         val baselineWindow = max(5, (sampleRateHz * 0.55).toInt())
-        val baselineFree = subtractMovingAverage(clamped, baselineWindow)
+        val baselineFreeRaw = subtractMovingAverage(sanitized, baselineWindow)
 
-        // 3. 50 Hz (or 60 Hz) comb/notch moving average of exactly one mains cycle
+        // 3. Clamp extreme residual AC electrode-pop spikes only AFTER DC is removed
+        val baselineFree = FloatArray(baselineFreeRaw.size) { i ->
+            baselineFreeRaw[i].coerceIn(-MAX_VALID_MV, MAX_VALID_MV)
+        }
+
+        // 4. 50 Hz (or 60 Hz) comb/notch moving average of exactly one mains cycle
         val notchWindow = max(1, sampleRateHz / mainsFrequencyHz)
         val notched = applyMovingAverage(baselineFree, notchWindow)
 
-        // 4. Light smoothing (~12 ms) to suppress high-frequency muscle artifact
+        // 5. Light smoothing (~12 ms) to suppress high-frequency muscle artifact
         val smoothWindow = max(1, (sampleRateHz * 0.012).toInt())
         val filtered = applyMovingAverage(notched, smoothWindow)
 
-        // 5. Signal quality check (amplitude range + saturation ratio)
-        val quality = estimateSignalQuality(clamped, filtered)
+        // 6. Signal quality check on DC-removed signal (amplitude range + AC saturation ratio)
+        val quality = estimateSignalQuality(baselineFreeRaw, filtered)
 
-        // 6. R-peak detection via Pan-Tompkins-style squared derivative + MWI
+        // 7. R-peak detection via Pan-Tompkins-style squared derivative + MWI
         val rPeaks = detectRPeaks(filtered, sampleRateHz)
 
         if (rPeaks.size < 4 || quality < 0.25) {
@@ -180,26 +188,35 @@ object EcgAnalyzer {
     }
 
     private fun estimateSignalQuality(raw: FloatArray, filtered: FloatArray): Double {
+        // Ignore first 1s settling transient if recording is long enough
+        val startIdx = if (filtered.size > DEFAULT_ECG_SAMPLE_RATE_HZ * 6) DEFAULT_ECG_SAMPLE_RATE_HZ else 0
+        val count = (filtered.size - startIdx).coerceAtLeast(1)
+
         var satCount = 0
         var sumSq = 0.0
-        var maxAbs = 0f
-        for (i in filtered.indices) {
+        val mags = FloatArray(count)
+        for (k in 0 until count) {
+            val i = startIdx + k
             if (abs(raw[i]) >= MAX_VALID_MV * 0.96f) satCount++
             val v = filtered[i].toDouble()
             sumSq += v * v
-            if (abs(filtered[i]) > maxAbs) maxAbs = abs(filtered[i])
+            mags[k] = abs(filtered[i])
         }
-        val rms = sqrt(sumSq / filtered.size)
-        val satRatio = satCount.toDouble() / filtered.size
-        // Good Lead-I ECG typically has RMS 0.06–0.55 mV and peak 0.35–2.5 mV
+        mags.sort()
+        val p99 = mags[(count * 0.99).toInt().coerceIn(0, count - 1)]
+        val p95 = mags[(count * 0.95).toInt().coerceIn(0, count - 1)]
+        val rms = sqrt(sumSq / count)
+        val satRatio = satCount.toDouble() / count
+
+        // Good Lead-I ECG typically has RMS 0.04–0.65 mV and p99 0.25–2.8 mV
         val ampScore = when {
-            maxAbs < 0.12f || rms < 0.025 -> 0.15
-            maxAbs > 4.2f -> 0.45
+            p99 < 0.08f || rms < 0.015 -> 0.15
+            p95 > 3.5f -> 0.45
             else -> 0.95
         }
-        val satPenalty = (satRatio * 3.0).coerceIn(0.0, 0.7)
-        val peakToRms = if (rms > 1e-6) (maxAbs / rms).coerceIn(0.0, 12.0) else 0.0
-        val crestBonus = if (peakToRms in 3.0..11.0) 0.05 else -0.15
+        val satPenalty = (satRatio * 2.5).coerceIn(0.0, 0.7)
+        val peakToRms = if (rms > 1e-6) (p99 / rms).coerceIn(0.0, 14.0) else 0.0
+        val crestBonus = if (peakToRms in 2.2..12.0) 0.05 else -0.10
         return (ampScore - satPenalty + crestBonus).coerceIn(0.0, 1.0)
     }
 
@@ -215,30 +232,40 @@ object EcgAnalyzer {
         val mwiWindow = max(3, (sampleRateHz * 0.11).toInt())
         val mwi = applyMovingAverage(energy, mwiWindow)
 
-        // Robust threshold based on 98th percentile (immune to single electrode glitch)
-        val sorted = mwi.copyOf()
+        // Exclude first 1s contact transient when computing threshold on long recordings
+        val trim = if (n > sampleRateHz * 6) sampleRateHz else 0
+        val sorted = mwi.copyOfRange(trim, n)
         sorted.sort()
-        val p98 = sorted[(n * 0.98).toInt().coerceIn(0, n - 1)]
-        val p50 = sorted[(n * 0.50).toInt().coerceIn(0, n - 1)]
-        val threshold = p50 + (p98 - p50) * 0.32f
-        if (threshold <= 1e-7f) return emptyList()
+        val p97 = sorted[(sorted.size * 0.97).toInt().coerceIn(0, sorted.size - 1)]
+        val p50 = sorted[(sorted.size * 0.50).toInt().coerceIn(0, sorted.size - 1)]
+        val threshold = p50 + (p97 - p50) * 0.30f
+        if (threshold <= 1e-8f) return emptyList()
+
+        // Detect dominant QRS polarity (supports both left- and right-wrist wearing)
+        var maxPos = 0f
+        var maxNeg = 0f
+        for (i in trim until n) {
+            if (filtered[i] > maxPos) maxPos = filtered[i]
+            if (-filtered[i] > maxNeg) maxNeg = -filtered[i]
+        }
+        val usePositive = maxPos >= maxNeg * 0.75f
 
         val refractory = (sampleRateHz * MIN_REFRACTORY_MS / 1000.0).toInt()
         val searchRadius = max(4, (sampleRateHz * 0.08).toInt())
         val peaks = ArrayList<Int>()
         var lastPeak = -refractory
 
-        for (i in 1 until n - 1) {
+        for (i in max(1, trim) until n - 1) {
             if (mwi[i] > threshold && mwi[i] >= mwi[i - 1] && mwi[i] > mwi[i + 1]) {
                 if (i - lastPeak >= refractory) {
-                    // Refine to exact R-wave extremum (positive peak in Lead-I)
                     val l = max(0, i - searchRadius)
                     val r = min(n - 1, i + searchRadius)
                     var bestIdx = i
-                    var bestVal = filtered[i]
+                    var bestVal = if (usePositive) filtered[i] else -filtered[i]
                     for (j in l..r) {
-                        if (filtered[j] > bestVal) {
-                            bestVal = filtered[j]
+                        val candidate = if (usePositive) filtered[j] else -filtered[j]
+                        if (candidate > bestVal) {
+                            bestVal = candidate
                             bestIdx = j
                         }
                     }
