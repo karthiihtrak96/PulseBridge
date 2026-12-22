@@ -5,20 +5,25 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
+/**
+ * Samsung One UI / Samsung Health Monitor inspired dark OLED palette
+ * so the OnePlus 13S companion matches Galaxy Watch 8 seamlessly.
+ */
 object PbColors {
-    val Background = Color(0xFF0B0F17)
-    val Surface = Color(0xFF131A26)
-    val SurfaceHigh = Color(0xFF1B2434)
-    val Border = Color(0xFF243045)
-    val EcgGreen = Color(0xFF10B981)
-    val EcgGreenSoft = Color(0xFF064E3B)
-    val BpAmber = Color(0xFFF59E0B)
-    val BpAmberSoft = Color(0xFF78350F)
-    val AlertRed = Color(0xFFF43F5E)
-    val InfoBlue = Color(0xFF38BDF8)
-    val TextPrimary = Color(0xFFF1F5F9)
-    val TextSecondary = Color(0xFF94A3B8)
-    val TextMuted = Color(0xFF64748B)
+    val Background = Color(0xFF010204)
+    val Surface = Color(0xFF14171D)
+    val SurfaceHigh = Color(0xFF1D212A)
+    val Border = Color(0xFF272D39)
+    val EcgGreen = Color(0xFF00D47E)
+    val EcgGreenSoft = Color(0xFF082A1E)
+    val BpAmber = Color(0xFFFF4D67)      // Samsung Health coral-red accent for BP/Heart
+    val BpAmberSoft = Color(0xFF31131B)
+    val CautionAmber = Color(0xFFFFB020)
+    val AlertRed = Color(0xFFFF4D67)
+    val InfoBlue = Color(0xFF3E91FF)     // One UI signature blue
+    val TextPrimary = Color(0xFFF5F7FA)
+    val TextSecondary = Color(0xFF9AA4B2)
+    val TextMuted = Color(0xFF6B7485)
 }
 
 private val DarkColors = darkColorScheme(
@@ -28,7 +33,7 @@ private val DarkColors = darkColorScheme(
     surface = PbColors.Surface,
     surfaceVariant = PbColors.SurfaceHigh,
     onPrimary = Color.Black,
-    onSecondary = Color.Black,
+    onSecondary = Color.White,
     onBackground = PbColors.TextPrimary,
     onSurface = PbColors.TextPrimary,
     onSurfaceVariant = PbColors.TextSecondary,

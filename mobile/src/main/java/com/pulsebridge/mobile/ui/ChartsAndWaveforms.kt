@@ -41,15 +41,15 @@ fun EcgWaveformStrip(
         modifier
             .fillMaxWidth()
             .height(height)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF0A1019))
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFF0A0D12))
             .horizontalScroll(rememberScrollState())
     } else {
         modifier
             .fillMaxWidth()
             .height(height)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF0A1019))
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0xFF0A0D12))
     }
 
     val canvasModifier = if (scrollable) {
@@ -63,13 +63,13 @@ fun EcgWaveformStrip(
             val w = size.width
             val h = size.height
 
-            // Minor & major ECG calibration grid
+            // Samsung Health Monitor inspired subtle clinical grid
             val minorStep = 14f
             var x = 0f
             var idx = 0
             while (x <= w) {
                 drawLine(
-                    color = if (idx % 5 == 0) Color(0xFF1F3530) else Color(0xFF122022),
+                    color = if (idx % 5 == 0) Color(0xFF281C22) else Color(0xFF171318),
                     start = Offset(x, 0f),
                     end = Offset(x, h),
                     strokeWidth = if (idx % 5 == 0) 1.2f else 0.7f
@@ -81,7 +81,7 @@ fun EcgWaveformStrip(
             idx = 0
             while (y <= h) {
                 drawLine(
-                    color = if (idx % 5 == 0) Color(0xFF1F3530) else Color(0xFF122022),
+                    color = if (idx % 5 == 0) Color(0xFF281C22) else Color(0xFF171318),
                     start = Offset(0f, y),
                     end = Offset(w, y),
                     strokeWidth = if (idx % 5 == 0) 1.2f else 0.7f
@@ -91,35 +91,40 @@ fun EcgWaveformStrip(
             }
 
             if (samplesMv.size < 2) return@Canvas
-            val midY = h * 0.54f
-            val scaleY = h * 0.34f
+            val midY = h * 0.56f
             val displaySamples = if (!scrollable && samplesMv.size > 400) {
                 samplesMv.take(400)
             } else {
                 samplesMv
             }
+            // Robust auto-scaling so real 0.6 mV Galaxy Watch 8 QRS waves look crisp
+            val devs = FloatArray(displaySamples.size) { kotlin.math.abs(displaySamples[it]) }
+            devs.sort()
+            val p98 = devs[(devs.size * 0.98).toInt().coerceIn(0, devs.size - 1)]
+            val scaleRef = p98.coerceAtLeast(0.45f) * 1.25f
+            val scaleY = (h * 0.42f) / scaleRef
             val stepX = w / (displaySamples.size - 1).coerceAtLeast(1)
 
             val path = Path()
             displaySamples.forEachIndexed { i, mv ->
                 val px = i * stepX
-                val py = midY - mv.coerceIn(-1.5f, 1.5f) * scaleY
+                val py = (midY - mv * scaleY).coerceIn(4f, h - 4f)
                 if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
             }
             drawPath(
                 path = path,
                 color = strokeColor,
-                style = Stroke(width = if (scrollable) 2.2f else 1.8f, cap = StrokeCap.Round)
+                style = Stroke(width = if (scrollable) 2.3f else 2.0f, cap = StrokeCap.Round)
             )
 
             if (showPeaks) {
                 for (pk in rPeakIndices) {
                     if (pk in displaySamples.indices) {
                         val px = pk * stepX
-                        val py = midY - displaySamples[pk].coerceIn(-1.5f, 1.5f) * scaleY
+                        val py = (midY - displaySamples[pk] * scaleY).coerceIn(4f, h - 4f)
                         drawCircle(
-                            color = PbColors.BpAmber,
-                            radius = if (scrollable) 4.2f else 3f,
+                            color = PbColors.CautionAmber,
+                            radius = if (scrollable) 4.4f else 3.2f,
                             center = Offset(px, py)
                         )
                     }

@@ -46,6 +46,24 @@ class CoreDspTest {
     }
 
     @Test
+    fun realWorldTouchTransientAndMotionBurstAreGatedOut() {
+        val capture = WaveformGenerator.generate(durationSec = 30, targetBpm = 72, irregularAfib = false, seed = 606L)
+        val corrupted = capture.ecgSamplesMv.copyOf()
+        // 0-3s: massive finger-touch settling transient (±5 mV)
+        for (i in 0 until 3 * 500) {
+            corrupted[i] = if ((i / 12) % 2 == 0) 5.0f else -5.0f
+        }
+        // 21-27s: motion artifact burst (±3.5 mV)
+        for (i in 21 * 500 until 27 * 500) {
+            corrupted[i] += kotlin.math.sin(i * 0.09).toFloat() * 3.5f
+        }
+        val result = EcgAnalyzer.analyze(corrupted, capture.ecgSampleRateHz, mainsFrequencyHz = 50)
+        assertEquals("Should NOT falsely flag Irregular Rhythm", RhythmStatus.SINUS_RHYTHM, result.rhythmStatus)
+        assertTrue("Expected HR near 72, got ${result.heartRateBpm}", abs(result.heartRateBpm - 72) <= 3)
+        assertTrue("Expected low clean RMSSD (<55 ms), got ${result.rmssdMs}", result.rmssdMs < 55.0)
+    }
+
+    @Test
     fun highHeartRate116BpmDetected() {
         val capture = WaveformGenerator.generate(durationSec = 25, targetBpm = 116, seed = 202L)
         val result = EcgAnalyzer.analyze(capture.ecgSamplesMv, capture.ecgSampleRateHz)

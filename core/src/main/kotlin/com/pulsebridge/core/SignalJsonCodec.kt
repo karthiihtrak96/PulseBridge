@@ -172,14 +172,18 @@ object SignalJsonCodec {
     }
 
     fun ecgSessionToCsv(session: EcgSession): String = buildString {
+        val effectiveFs = if (session.durationSec > 0 && session.samplesMv.isNotEmpty()) {
+            session.samplesMv.size.toDouble() / session.durationSec.toDouble()
+        } else {
+            session.sampleRateHz.toDouble().coerceAtLeast(1.0)
+        }
         appendLine("# PulseBridge ECG Recording")
-        appendLine("# id=${session.id},timestamp=${session.timestampEpochMs},fs_hz=${session.sampleRateHz},origin=${session.origin.name}")
+        appendLine("# id=${session.id},timestamp=${session.timestampEpochMs},fs_hz=${String.format(Locale.US, "%.2f", effectiveFs)},source_fs_hz=${session.sampleRateHz},duration_sec=${session.durationSec},origin=${session.origin.name}")
         appendLine("# rhythm=${session.rhythmStatus.displayName},hr_bpm=${session.heartRateBpm},sdnn_ms=${formatDouble(session.sdnnMs)},rmssd_ms=${formatDouble(session.rmssdMs)},pnn50=${formatDouble(session.pnn50Percent)}")
         appendLine("sample_index,time_sec,ecg_mv")
-        val fs = session.sampleRateHz.toDouble().coerceAtLeast(1.0)
         session.samplesMv.forEachIndexed { idx, mv ->
             append(idx).append(',')
-                .append(String.format(Locale.US, "%.4f", idx / fs)).append(',')
+                .append(String.format(Locale.US, "%.4f", idx / effectiveFs)).append(',')
                 .append(String.format(Locale.US, "%.4f", mv))
                 .append('\n')
         }

@@ -11,8 +11,8 @@ android {
         applicationId = "com.pulsebridge.health"
         minSdk = 30
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 5
+        versionName = "1.0.4"
     }
 
     buildTypes {

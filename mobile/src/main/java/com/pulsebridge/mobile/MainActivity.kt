@@ -149,8 +149,8 @@ private fun PulseBridgePhoneApp() {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .size(34.dp)
+                                .clip(CircleShape)
                                 .background(PbColors.EcgGreenSoft),
                             contentAlignment = Alignment.Center
                         ) {
@@ -158,13 +158,13 @@ private fun PulseBridgePhoneApp() {
                                 Icons.Rounded.MonitorHeart,
                                 contentDescription = null,
                                 tint = PbColors.EcgGreen,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column {
-                            Text("PulseBridge", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = PbColors.TextPrimary)
-                            Text("Galaxy Watch 8 ↔ OnePlus 13S", fontSize = 11.sp, color = PbColors.TextSecondary)
+                            Text("Health Monitor", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = PbColors.TextPrimary)
+                            Text("PulseBridge · Galaxy Watch 8", fontSize = 11.sp, color = PbColors.TextSecondary)
                         }
                     }
                 },
@@ -172,19 +172,22 @@ private fun PulseBridgePhoneApp() {
             )
         },
         bottomBar = {
-            NavigationBar(containerColor = PbColors.Surface) {
+            NavigationBar(
+                containerColor = PbColors.Surface,
+                tonalElevation = 0.dp
+            ) {
                 val items = listOf(
-                    Triple(0, "Overview", Icons.Rounded.Home),
+                    Triple(0, "Home", Icons.Rounded.Home),
                     Triple(1, "ECG", Icons.Rounded.MonitorHeart),
                     Triple(2, "BP", Icons.Rounded.Favorite),
-                    Triple(3, "Setup", Icons.Rounded.Settings)
+                    Triple(3, "Watch", Icons.Rounded.Settings)
                 )
                 items.forEach { (idx, label, icon) ->
                     NavigationBarItem(
                         selected = currentTab == idx,
                         onClick = { currentTab = idx },
                         icon = { Icon(icon, contentDescription = label) },
-                        label = { Text(label, fontSize = 11.sp) },
+                        label = { Text(label, fontSize = 11.sp, fontWeight = if (currentTab == idx) FontWeight.SemiBold else FontWeight.Normal) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = PbColors.EcgGreen,
                             selectedTextColor = PbColors.EcgGreen,
@@ -334,7 +337,7 @@ private fun OverviewTab(
             Card(
                 colors = CardDefaults.cardColors(containerColor = PbColors.Surface),
                 border = BorderStroke(1.dp, PbColors.Border),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(20.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -561,7 +564,7 @@ private fun EcgTab(
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = PbColors.Surface),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(20.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -581,7 +584,7 @@ private fun EcgTab(
             Card(
                 colors = CardDefaults.cardColors(containerColor = PbColors.Surface),
                 border = BorderStroke(1.dp, PbColors.Border),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.fillMaxWidth().clickable { onSelect(s) }
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
@@ -697,7 +700,7 @@ private fun BpTab(
             Card(
                 colors = CardDefaults.cardColors(containerColor = PbColors.Surface),
                 border = BorderStroke(1.dp, PbColors.Border),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(20.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -773,7 +776,7 @@ private fun SetupTab(
             Card(
                 colors = CardDefaults.cardColors(containerColor = PbColors.Surface),
                 border = BorderStroke(1.dp, PbColors.Border),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(20.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),

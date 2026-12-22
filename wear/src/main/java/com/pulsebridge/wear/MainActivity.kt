@@ -14,8 +14,16 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +36,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -42,10 +51,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -72,12 +85,21 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 
-private val EcgGreen = Color(0xFF10B981)
-private val BpAmber = Color(0xFFF59E0B)
-private val SurfaceDark = Color(0xFF141C2B)
-private val MutedText = Color(0xFF94A3B8)
-private val AlertRed = Color(0xFFF43F5E)
+// Samsung One UI 8 Watch / Samsung Health Monitor Palette
+private val OneUiBg = Color(0xFF000000)
+private val OneUiCard = Color(0xFF17191E)
+private val OneUiCardElevated = Color(0xFF1F232B)
+private val OneUiBorder = Color(0xFF2B313D)
+private val OneUiGreen = Color(0xFF00D47E)
+private val OneUiGreenBg = Color(0xFF07291D)
+private val OneUiCoral = Color(0xFFFF4D67)
+private val OneUiCoralBg = Color(0xFF2E1219)
+private val OneUiBlue = Color(0xFF3E91FF)
+private val OneUiAmber = Color(0xFFFFB020)
+private val OneUiText = Color(0xFFF5F7FA)
+private val OneUiSub = Color(0xFF9AA4B2)
 
 private enum class WatchScreen { HOME, GUIDE, RECORDING, RESULT, STATUS }
 
@@ -140,10 +162,9 @@ class MainActivity : ComponentActivity() {
         return list.toTypedArray()
     }
 
-    private fun hasBodySensorsPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(this, Manifest.permission.BODY_SENSORS) ==
+    private fun hasBodySensorsPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.BODY_SENSORS) ==
             PackageManager.PERMISSION_GRANTED
-    }
 
     private fun requestSensorPermissions() {
         permissionLauncher.launch(requiredPermissions())
@@ -160,7 +181,7 @@ class MainActivity : ComponentActivity() {
     private fun vibratePulse() {
         runCatching {
             val vib = getSystemService(VIBRATOR_SERVICE) as? Vibrator ?: return
-            vib.vibrate(VibrationEffect.createOneShot(45, VibrationEffect.DEFAULT_AMPLITUDE))
+            vib.vibrate(VibrationEffect.createOneShot(40, VibrationEffect.DEFAULT_AMPLITUDE))
         }
     }
 }
@@ -192,8 +213,7 @@ private fun PulseBridgeWatchApp(
         calibration = WearSyncStore.loadCalibration(context)
     }
 
-    // Standard Android HR listener for quick live BPM on the watch home screen only.
-    // Release it during ECG_ON_DEMAND recording to avoid BioActive sensor contention.
+    // Standard Android HR listener active only on HOME to avoid BioActive sensor contention
     DisposableEffect(hasPermissions, screen) {
         if (!hasPermissions || screen != WatchScreen.HOME) return@DisposableEffect onDispose {}
         val sm = context.getSystemService(SensorManager::class.java)
@@ -211,105 +231,109 @@ private fun PulseBridgeWatchApp(
         onDispose { sm?.unregisterListener(listener) }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-    ) {
+    Box(modifier = Modifier.fillMaxSize().background(OneUiBg)) {
         when (screen) {
             WatchScreen.HOME -> {
                 TimeText()
                 ScalingLazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 28.dp, bottom = 24.dp, start = 12.dp, end = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(top = 24.dp, bottom = 24.dp, start = 12.dp, end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     item {
-                        Text(
-                            text = "PulseBridge",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = EcgGreen
-                        )
-                    }
-                    item {
-                        val badge = when (sdkState) {
-                            SamsungSensorSdkBridge.SdkState.CONNECTED -> "SENSOR SDK READY"
-                            SamsungSensorSdkBridge.SdkState.AAR_MISSING -> "DEMO MODE (NO SDK)"
-                            else -> sdkState.name.replace('_', ' ')
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            PulseEmblem(sizeDp = 30, color = OneUiGreen)
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = "PulseBridge",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = OneUiText,
+                                letterSpacing = 0.2.sp
+                            )
+                            val (statusText, statusColor) = when (sdkState) {
+                                SamsungSensorSdkBridge.SdkState.CONNECTED -> "Ready" to OneUiGreen
+                                SamsungSensorSdkBridge.SdkState.CONNECTING -> "Connecting…" to OneUiBlue
+                                SamsungSensorSdkBridge.SdkState.AAR_MISSING -> "Demo mode" to OneUiAmber
+                                else -> sdkState.name.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() } to OneUiAmber
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(top = 1.dp)
+                            ) {
+                                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(statusColor))
+                                Text(
+                                    text = if (liveHrBpm > 0) "$statusText · $liveHrBpm bpm" else statusText,
+                                    fontSize = 10.sp,
+                                    color = OneUiSub
+                                )
+                            }
                         }
-                        Text(
-                            text = if (liveHrBpm > 0) "$badge · $liveHrBpm BPM" else badge,
-                            fontSize = 9.sp,
-                            color = MutedText,
-                            textAlign = TextAlign.Center
-                        )
                     }
+
+                    // ECG Action Pill (One UI style)
                     item {
-                        Chip(
+                        OneUiActionPill(
+                            title = if (sdkState == SamsungSensorSdkBridge.SdkState.CONNECTED) "ECG" else "ECG Demo",
+                            subtitle = "30s rhythm · HRV",
+                            accent = OneUiGreen,
+                            iconBg = OneUiGreenBg,
+                            isBp = false,
                             onClick = {
                                 onHaptic()
                                 activeModeDemo = sdkState != SamsungSensorSdkBridge.SdkState.CONNECTED
                                 focusBp = false
                                 screen = WatchScreen.GUIDE
-                            },
-                            label = {
-                                Text(
-                                    if (sdkState == SamsungSensorSdkBridge.SdkState.CONNECTED) "Record ECG (30s)"
-                                    else "Demo ECG (30s)",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            },
-                            secondaryLabel = {
-                                Text("500 Hz Lead I + HRV", fontSize = 9.sp, color = Color(0xFFD1FAE5))
-                            },
-                            colors = ChipDefaults.primaryChipColors(
-                                backgroundColor = Color(0xFF065F46),
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                            }
                         )
                     }
+
+                    // Blood Pressure Action Pill (One UI style)
                     item {
-                        Chip(
+                        val calLabel = when {
+                            calibration == null -> "Calibrate on phone"
+                            calibration!!.isExpired() -> "Recalibrate needed"
+                            else -> "PAT · ${calibration!!.daysRemaining()}d left"
+                        }
+                        OneUiActionPill(
+                            title = "Blood pressure",
+                            subtitle = calLabel,
+                            accent = OneUiCoral,
+                            iconBg = OneUiCoralBg,
+                            isBp = true,
                             onClick = {
                                 onHaptic()
                                 activeModeDemo = sdkState != SamsungSensorSdkBridge.SdkState.CONNECTED
                                 focusBp = true
                                 screen = WatchScreen.GUIDE
-                            },
-                            label = {
-                                Text("Estimate BP (PAT)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            },
-                            secondaryLabel = {
-                                val calLabel = when {
-                                    calibration == null -> "Needs cuff calibration"
-                                    calibration!!.isExpired() -> "Calibration expired"
-                                    else -> "${calibration!!.daysRemaining()}d left · Experimental"
-                                }
-                                Text(calLabel, fontSize = 9.sp, color = Color(0xFFFEF3C7))
-                            },
-                            colors = ChipDefaults.primaryChipColors(
-                                backgroundColor = Color(0xFF78350F),
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                            }
                         )
                     }
+
+                    // Status & Settings Pill
                     item {
                         Chip(
                             onClick = { screen = WatchScreen.STATUS },
-                            label = { Text("Watch Setup", fontSize = 12.sp) },
-                            secondaryLabel = {
+                            label = {
                                 Text(
-                                    phoneName?.let { "Linked: $it" } ?: "Open status & permissions",
-                                    fontSize = 9.sp,
-                                    color = MutedText
+                                    "Watch & sync",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = OneUiText
                                 )
                             },
-                            colors = ChipDefaults.secondaryChipColors(backgroundColor = SurfaceDark),
+                            secondaryLabel = {
+                                Text(
+                                    phoneName?.let { "$it · linked" } ?: "Permissions & status",
+                                    fontSize = 10.sp,
+                                    color = OneUiSub
+                                )
+                            },
+                            colors = ChipDefaults.secondaryChipColors(backgroundColor = OneUiCard),
+                            border = ChipDefaults.chipBorder(borderStroke = BorderStroke(1.dp, OneUiBorder)),
+                            shape = RoundedCornerShape(26.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -341,16 +365,16 @@ private fun PulseBridgeWatchApp(
                     onComplete = { session ->
                         onHaptic()
                         lastSession = session
-                        syncStatus = "Syncing to OnePlus..."
+                        syncStatus = "Syncing to phone…"
                         screen = WatchScreen.RESULT
                         scope.launch {
                             val res = WearSyncStore.sendSessionToPhone(context, session)
                             syncStatus = res.fold(
                                 onSuccess = { count ->
-                                    if (count > 0) "Synced to OnePlus 13S"
-                                    else "Queued offline (phone disconnected)"
+                                    if (count > 0) "Synced to ${phoneName ?: "OnePlus 13s"}"
+                                    else "Saved offline · sync pending"
                                 },
-                                onFailure = { "Saved locally (${it.message})" }
+                                onFailure = { "Saved locally" }
                             )
                         }
                     }
@@ -358,187 +382,224 @@ private fun PulseBridgeWatchApp(
             }
 
             WatchScreen.RESULT -> {
-                val s = lastSession
-                ScalingLazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 24.dp, bottom = 24.dp, start = 14.dp, end = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    if (s != null) {
-                        item {
-                            Text(
-                                text = if (s.origin == DataOrigin.DEMO_SIMULATION) "DEMO RESULT" else "RECORDED",
-                                fontSize = 9.sp,
-                                color = if (s.origin == DataOrigin.DEMO_SIMULATION) BpAmber else EcgGreen,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        item {
-                            Text(
-                                text = if (focusBp && s.estimatedSystolic != null && s.estimatedDiastolic != null) {
-                                    "${s.estimatedSystolic}/${s.estimatedDiastolic}"
-                                } else {
-                                    "${s.heartRateBpm} BPM"
-                                },
-                                fontSize = 26.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (focusBp) BpAmber else Color.White
-                            )
-                        }
-                        item {
-                            Text(
-                                text = if (focusBp && s.estimatedSystolic != null) "mmHg (PAT Est.) · ${s.heartRateBpm} BPM"
-                                else s.rhythmStatus.displayName,
-                                fontSize = 11.sp,
-                                color = when (s.rhythmStatus) {
-                                    RhythmStatus.SINUS_RHYTHM -> EcgGreen
-                                    RhythmStatus.POSSIBLE_AFIB, RhythmStatus.POOR_RECORDING -> AlertRed
-                                    else -> BpAmber
-                                },
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                        if (s.rhythmStatus == RhythmStatus.POOR_RECORDING) {
-                            item {
-                                Text(
-                                    text = "Snug band, rest arm flat, lightly touch top-right button & stay still.",
-                                    fontSize = 9.sp,
-                                    color = Color(0xFFFDE68A),
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                            item {
-                                Text(
-                                    text = "n=${s.samplesMv.size} · q=${(s.signalQualityScore * 100).toInt()}% · beats=${s.rPeakIndices.size}",
-                                    fontSize = 8.sp,
-                                    color = MutedText
-                                )
-                            }
-                        } else {
-                            item {
-                                val patStr = s.patMedianMs?.let { String.format(Locale.US, "%.0f ms", it) } ?: "—"
-                                Text(
-                                    text = "RMSSD ${String.format(Locale.US, "%.0f", s.rmssdMs)}ms · PAT $patStr",
-                                    fontSize = 9.sp,
-                                    color = MutedText
-                                )
-                            }
-                        }
-                        if (focusBp && s.estimatedSystolic == null && s.rhythmStatus != RhythmStatus.POOR_RECORDING) {
-                            item {
-                                Text(
-                                    text = "Calibrate with 3 cuff readings on OnePlus app to enable BP estimates.",
-                                    fontSize = 9.sp,
-                                    color = BpAmber,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                        item {
-                            Text(
-                                text = syncStatus,
-                                fontSize = 9.sp,
-                                color = if (syncStatus.startsWith("Synced")) EcgGreen else MutedText,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                    item {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(top = 4.dp)
-                        ) {
-                            if (s?.rhythmStatus == RhythmStatus.POOR_RECORDING) {
-                                Button(
-                                    onClick = { screen = WatchScreen.GUIDE },
-                                    colors = ButtonDefaults.primaryButtonColors(backgroundColor = Color(0xFF065F46)),
-                                    modifier = Modifier.size(width = 64.dp, height = 34.dp)
-                                ) {
-                                    Text("Retry", fontSize = 10.sp)
-                                }
-                            }
-                            Button(
-                                onClick = { screen = WatchScreen.HOME },
-                                colors = ButtonDefaults.primaryButtonColors(backgroundColor = SurfaceDark),
-                                modifier = Modifier.size(width = 64.dp, height = 34.dp)
-                            ) {
-                                Text("Done", fontSize = 10.sp)
-                            }
-                        }
-                    }
-                }
+                ResultScreen(
+                    session = lastSession,
+                    focusBp = focusBp,
+                    syncStatus = syncStatus,
+                    onRetry = { screen = WatchScreen.GUIDE },
+                    onDone = { screen = WatchScreen.HOME }
+                )
             }
 
             WatchScreen.STATUS -> {
-                ScalingLazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = 24.dp, bottom = 24.dp, start = 14.dp, end = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                DiagnosticsScreen(
+                    sdkBridge = sdkBridge,
+                    sdkState = sdkState,
+                    sdkMessage = sdkMessage,
+                    hasPermissions = hasPermissions,
+                    phoneName = phoneName,
+                    queuedCount = WearSyncStore.loadPending(context).size,
+                    onRequestPermissions = onRequestPermissions,
+                    onReconnectSdk = onReconnectSdk,
+                    onBack = { screen = WatchScreen.HOME }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OneUiActionPill(
+    title: String,
+    subtitle: String,
+    accent: Color,
+    iconBg: Color,
+    isBp: Boolean,
+    onClick: () -> Unit
+) {
+    Chip(
+        onClick = onClick,
+        icon = {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(iconBg),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isBp) {
+                    Canvas(modifier = Modifier.size(16.dp)) {
+                        val w = size.width
+                        val h = size.height
+                        val p = Path().apply {
+                            moveTo(w * 0.5f, h * 0.1f)
+                            cubicTo(w * 0.18f, h * 0.45f, w * 0.14f, h * 0.72f, w * 0.5f, h * 0.9f)
+                            cubicTo(w * 0.86f, h * 0.72f, w * 0.82f, h * 0.45f, w * 0.5f, h * 0.1f)
+                            close()
+                        }
+                        drawPath(p, color = accent, style = Stroke(width = 2.4f, join = StrokeJoin.Round))
+                    }
+                } else {
+                    Canvas(modifier = Modifier.size(17.dp)) {
+                        val w = size.width
+                        val h = size.height
+                        val p = Path().apply {
+                            moveTo(0f, h * 0.55f)
+                            lineTo(w * 0.25f, h * 0.55f)
+                            lineTo(w * 0.38f, h * 0.22f)
+                            lineTo(w * 0.54f, h * 0.85f)
+                            lineTo(w * 0.68f, h * 0.4f)
+                            lineTo(w * 0.78f, h * 0.55f)
+                            lineTo(w, h * 0.55f)
+                        }
+                        drawPath(p, color = accent, style = Stroke(width = 2.4f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    }
+                }
+            }
+        },
+        label = {
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = OneUiText)
+        },
+        secondaryLabel = {
+            Text(subtitle, fontSize = 10.sp, color = OneUiSub)
+        },
+        colors = ChipDefaults.secondaryChipColors(backgroundColor = OneUiCard),
+        border = ChipDefaults.chipBorder(borderStroke = BorderStroke(1.dp, accent.copy(alpha = 0.28f))),
+        shape = RoundedCornerShape(28.dp),
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+private fun PulseEmblem(sizeDp: Int, color: Color) {
+    Box(
+        modifier = Modifier
+            .size(sizeDp.dp)
+            .clip(CircleShape)
+            .background(color.copy(alpha = 0.14f))
+            .border(1.dp, color.copy(alpha = 0.4f), CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size((sizeDp * 0.58f).dp)) {
+            val w = size.width
+            val h = size.height
+            val p = Path().apply {
+                moveTo(0f, h * 0.55f)
+                lineTo(w * 0.22f, h * 0.55f)
+                lineTo(w * 0.36f, h * 0.2f)
+                lineTo(w * 0.52f, h * 0.88f)
+                lineTo(w * 0.68f, h * 0.42f)
+                lineTo(w * 0.78f, h * 0.55f)
+                lineTo(w, h * 0.55f)
+            }
+            drawPath(p, color = color, style = Stroke(width = 2.4f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+}
+
+@Composable
+private fun MeasurementGuideScreen(
+    focusBp: Boolean,
+    demoMode: Boolean,
+    onStart: () -> Unit,
+    onBack: () -> Unit
+) {
+    val accent = if (focusBp) OneUiCoral else OneUiGreen
+    val pulse by rememberInfiniteTransition(label = "guide").animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "pulse"
+    )
+
+    ScalingLazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 20.dp, bottom = 22.dp, start = 14.dp, end = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        item {
+            Text(
+                text = when {
+                    demoMode && focusBp -> "BP demo guide"
+                    demoMode -> "ECG demo guide"
+                    focusBp -> "Blood pressure"
+                    else -> "Prepare ECG"
+                },
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = accent
+            )
+        }
+        // Cushion-bezel Galaxy Watch 8 diagram pointing to top-right Home button
+        item {
+            Canvas(modifier = Modifier.size(width = 96.dp, height = 50.dp)) {
+                val cx = size.width * 0.44f
+                val cy = size.height * 0.5f
+                val sq = 38.dp.toPx()
+                drawLine(Color(0xFF2B313D), Offset(cx, 0f), Offset(cx, size.height), strokeWidth = 14f)
+                drawRoundRect(
+                    color = Color(0xFF252A34),
+                    topLeft = Offset(cx - sq / 2f, cy - sq / 2f),
+                    size = Size(sq, sq),
+                    cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx())
+                )
+                drawCircle(Color(0xFF06080C), radius = sq * 0.41f, center = Offset(cx, cy))
+                // Top-right Home electrode button
+                val bx = cx + sq * 0.51f
+                val by = cy - sq * 0.24f
+                drawCircle(accent.copy(alpha = pulse * 0.35f), radius = 11f, center = Offset(bx, by))
+                drawCircle(accent, radius = 5.5f, center = Offset(bx, by))
+                // Finger pointer line
+                drawLine(accent, Offset(size.width - 6f, by - 6f), Offset(bx + 8f, by - 1f), strokeWidth = 2.8f, cap = StrokeCap.Round)
+                drawCircle(accent, radius = 3.2f, center = Offset(size.width - 5f, by - 6f))
+            }
+        }
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(OneUiCard)
+                    .border(1.dp, OneUiBorder, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = if (focusBp) {
+                        "1. Rest quietly 5 min\n2. Watch at heart level\n3. Lightly touch ↗ button"
+                    } else {
+                        "1. Snug watch on wrist\n2. Rest forearm flat\n3. Touch ↗ button lightly"
+                    },
+                    fontSize = 10.sp,
+                    color = OneUiText,
+                    lineHeight = 14.sp,
+                    textAlign = TextAlign.Start
+                )
+            }
+        }
+        item {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 2.dp)
+            ) {
+                Button(
+                    onClick = onBack,
+                    colors = ButtonDefaults.secondaryButtonColors(backgroundColor = OneUiCard),
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier.size(width = 56.dp, height = 34.dp)
                 ) {
-                    item { Text("Diagnostics", fontSize = 14.sp, fontWeight = FontWeight.Bold) }
-                    item {
-                        val ver = sdkBridge.platformVersion?.let { " (v$it)" } ?: ""
-                        Text(
-                            text = "Sensor SDK: $sdkState$ver",
-                            fontSize = 10.sp,
-                            color = if (sdkState == SamsungSensorSdkBridge.SdkState.CONNECTED) EcgGreen else BpAmber,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                    if (!sdkMessage.isNullOrBlank()) {
-                        item {
-                            Text(sdkMessage, fontSize = 9.sp, color = MutedText, textAlign = TextAlign.Center)
-                        }
-                    }
-                    item {
-                        Text(
-                            text = "Permissions: ${if (hasPermissions) "Granted" else "Needed"}",
-                            fontSize = 10.sp,
-                            color = if (hasPermissions) EcgGreen else AlertRed
-                        )
-                    }
-                    item {
-                        Text(
-                            text = "Phone: ${phoneName ?: "Not connected"}",
-                            fontSize = 10.sp,
-                            color = MutedText
-                        )
-                    }
-                    item {
-                        Text(
-                            text = "Queued offline: ${WearSyncStore.loadPending(context).size}",
-                            fontSize = 9.sp,
-                            color = MutedText
-                        )
-                    }
-                    item {
-                        Chip(
-                            onClick = { onRequestPermissions() },
-                            label = { Text("Grant Sensors", fontSize = 11.sp) },
-                            colors = ChipDefaults.primaryChipColors(backgroundColor = Color(0xFF065F46)),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    if (sdkBridge.isSdkPresent()) {
-                        item {
-                            Chip(
-                                onClick = { onReconnectSdk() },
-                                label = { Text("Reconnect SDK", fontSize = 11.sp) },
-                                colors = ChipDefaults.secondaryChipColors(backgroundColor = SurfaceDark),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-                    item {
-                        Button(
-                            onClick = { screen = WatchScreen.HOME },
-                            colors = ButtonDefaults.secondaryButtonColors(backgroundColor = SurfaceDark)
-                        ) {
-                            Text("Back", fontSize = 11.sp)
-                        }
-                    }
+                    Text("Back", fontSize = 10.sp, color = OneUiSub)
+                }
+                Button(
+                    onClick = onStart,
+                    colors = ButtonDefaults.primaryButtonColors(
+                        backgroundColor = accent,
+                        contentColor = Color.Black
+                    ),
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier.size(width = 80.dp, height = 34.dp)
+                ) {
+                    Text("Start", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -622,7 +683,6 @@ private fun RecordingScreen(
                     if (batch.lastLeadCode >= 0) lastLeadCode = batch.lastLeadCode
                     totalPackets += batch.totalReceived
                     val nowLeadOff = batch.leadOff
-                    // Reset DC blocker on fresh touch to prevent a tall startup jump
                     if (wasLeadOff && !nowLeadOff && batch.ecgMv.isNotEmpty()) {
                         hpPrevX = batch.ecgMv.first()
                         hpPrevY = 0f
@@ -630,12 +690,10 @@ private fun RecordingScreen(
                     }
                     wasLeadOff = nowLeadOff
                     leadOff = nowLeadOff
-                    // Keep valid samples even if part of the batch flickered off
                     if (batch.ecgMv.isNotEmpty()) {
                         rawEcg.addAll(batch.ecgMv)
                         rawPpg.addAll(batch.ppgGreen)
                         for (sample in batch.ecgMv) {
-                            // 1st-order high-pass DC blocker (~1.2 Hz cutoff at 500 Hz)
                             val y = sample - hpPrevX + 0.985f * hpPrevY
                             hpPrevX = sample
                             hpPrevY = y
@@ -650,8 +708,6 @@ private fun RecordingScreen(
                 onError = { err -> errorMsg = err }
             )
             if (!started) return@LaunchedEffect
-            // Only complete once 30 seconds (15,000 valid samples) are recorded,
-            // or user taps Stop. Pause progress whenever lead is off!
             while (rawEcg.size < targetSamples && errorMsg == null) {
                 delay(200)
                 progress = (rawEcg.size.toFloat() / targetSamples).coerceIn(0f, 1f)
@@ -672,36 +728,30 @@ private fun RecordingScreen(
         }
     }
 
-    val ringColor = if (leadOff) AlertRed else if (focusBp) BpAmber else EcgGreen
+    val accent = if (leadOff) OneUiCoral else if (focusBp) OneUiCoral else OneUiGreen
+    val pulse by rememberInfiniteTransition(label = "rec").animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(750, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "recPulse"
+    )
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         CircularProgressIndicator(
             progress = progress,
             modifier = Modifier.fillMaxSize().padding(4.dp),
-            indicatorColor = ringColor,
-            trackColor = Color(0xFF1E293B),
+            indicatorColor = accent,
+            trackColor = Color(0xFF1A1F28),
             strokeWidth = 5.dp
         )
 
-        // Visual marker pointing directly at Galaxy Watch 8's top-right (Home) electrode button
+        // Pulsing physical Home-button bezel marker at 2 o'clock
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val markerColor = if (leadOff) BpAmber else EcgGreen
+            val markerColor = if (leadOff) OneUiAmber else OneUiGreen
             val cx = size.width * 0.875f
             val cy = size.height * 0.285f
-            drawCircle(
-                color = markerColor.copy(alpha = if (leadOff) 0.95f else 0.45f),
-                radius = if (leadOff) 9f else 6f,
-                center = Offset(cx, cy)
-            )
-            if (leadOff) {
-                drawLine(
-                    color = markerColor,
-                    start = Offset(cx - 22f, cy + 12f),
-                    end = Offset(cx - 8f, cy + 4f),
-                    strokeWidth = 2.6f,
-                    cap = StrokeCap.Round
-                )
-            }
+            drawCircle(markerColor.copy(alpha = pulse * 0.35f), radius = 14f, center = Offset(cx, cy))
+            drawCircle(markerColor, radius = if (leadOff) 7f else 5f, center = Offset(cx, cy))
         }
 
         Column(
@@ -712,37 +762,47 @@ private fun RecordingScreen(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = when {
-                        demoMode -> "DEMO · ${totalSec - elapsedSec}s"
-                        rawEcg.isEmpty() && leadOff -> "Place finger ↗"
+                        demoMode -> "${totalSec - elapsedSec}s · DEMO"
+                        rawEcg.isEmpty() && leadOff -> "Touch ↗ button"
                         leadOff -> "Paused · ${totalSec - elapsedSec}s"
-                        else -> "${totalSec - elapsedSec}s left"
+                        else -> "${totalSec - elapsedSec}s"
                     },
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = ringColor
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (leadOff) OneUiAmber else OneUiText
                 )
                 Text(
                     text = when {
-                        leadOff -> "Top-right button"
+                        leadOff -> "Lightly rest finger"
                         rawEcg.size < 1000 -> "Hold still · settling"
                         else -> "Don't move or talk"
                     },
-                    fontSize = 8.5.sp,
-                    color = if (leadOff) BpAmber else MutedText
+                    fontSize = 9.sp,
+                    color = OneUiSub
                 )
             }
 
-            // Auto-scaling live ECG sweep canvas
+            // One UI ECG Grid + Live DC-Blocked Sweep
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
-                    .background(Color(0xFF0A0F18), RoundedCornerShape(8.dp))
-                    .padding(vertical = 4.dp)
+                    .height(50.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF0A0D12))
+                    .border(1.dp, OneUiBorder, RoundedCornerShape(10.dp))
             ) {
+                // Subtle clinical baseline grid
+                val gridStep = 14f
+                var gx = gridStep
+                while (gx < size.width) {
+                    drawLine(Color(0xFF172124), Offset(gx, 0f), Offset(gx, size.height), strokeWidth = 0.7f)
+                    gx += gridStep
+                }
+                drawLine(Color(0xFF203034), Offset(0f, size.height / 2f), Offset(size.width, size.height / 2f), strokeWidth = 1f)
+
                 if (previewTrace.size >= 2) {
                     val mean = previewTrace.average().toFloat()
-                    val devs = FloatArray(previewTrace.size) { kotlin.math.abs(previewTrace[it] - mean) }
+                    val devs = FloatArray(previewTrace.size) { abs(previewTrace[it] - mean) }
                     devs.sort()
                     val p95 = devs[(devs.size * 0.95).toInt().coerceIn(0, devs.size - 1)]
                     val scaleRef = p95.coerceAtLeast(0.18f) * 1.35f
@@ -755,47 +815,26 @@ private fun RecordingScreen(
                         val y = (midY - (v - mean) * scaleY).coerceIn(2f, size.height - 2f)
                         if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
                     }
-                    drawPath(path, color = ringColor, style = Stroke(width = 2.2f, cap = StrokeCap.Round))
-                } else {
-                    drawLine(
-                        color = MutedText.copy(alpha = 0.4f),
-                        start = Offset(0f, size.height / 2f),
-                        end = Offset(size.width, size.height / 2f),
-                        strokeWidth = 1.5f
-                    )
+                    drawPath(path, color = accent, style = Stroke(width = 2.4f, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 }
             }
 
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = when {
-                        errorMsg != null -> errorMsg!!
-                        leadOff && rawEcg.isEmpty() -> "Lightly touch ↗ button"
-                        leadOff -> "Contact lost — touch ↗"
-                        demoMode -> "Simulating ECG + PPG"
-                        else -> "Recording · Keep still"
-                    },
-                    fontSize = 9.5.sp,
-                    color = if (leadOff || errorMsg != null) AlertRed else EcgGreen,
-                    textAlign = TextAlign.Center
-                )
                 if (!demoMode) {
                     Text(
-                        text = "lead=$lastLeadCode · valid=${rawEcg.size} · raw=$totalPackets",
-                        fontSize = 7.5.sp,
-                        color = MutedText.copy(alpha = 0.85f),
-                        textAlign = TextAlign.Center
+                        text = if (errorMsg != null) errorMsg!! else "lead=$lastLeadCode · ${rawEcg.size / 500}s / ${totalSec}s",
+                        fontSize = 8.5.sp,
+                        color = if (errorMsg != null) OneUiCoral else OneUiSub
                     )
                 }
-                Spacer(modifier = Modifier.height(3.dp))
-                Row(horizontalArrangement = Arrangement.Center) {
-                    Button(
-                        onClick = onCancel,
-                        colors = ButtonDefaults.secondaryButtonColors(backgroundColor = SurfaceDark),
-                        modifier = Modifier.size(width = 64.dp, height = 28.dp)
-                    ) {
-                        Text("Stop", fontSize = 10.sp)
-                    }
+                Spacer(modifier = Modifier.height(4.dp))
+                Button(
+                    onClick = onCancel,
+                    colors = ButtonDefaults.secondaryButtonColors(backgroundColor = OneUiCardElevated),
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier.size(width = 68.dp, height = 28.dp)
+                ) {
+                    Text("Stop", fontSize = 10.sp, color = OneUiText)
                 }
             }
         }
@@ -803,98 +842,213 @@ private fun RecordingScreen(
 }
 
 @Composable
-private fun MeasurementGuideScreen(
+private fun ResultScreen(
+    session: EcgSession?,
     focusBp: Boolean,
-    demoMode: Boolean,
-    onStart: () -> Unit,
-    onBack: () -> Unit
+    syncStatus: String,
+    onRetry: () -> Unit,
+    onDone: () -> Unit
 ) {
-    val accent = if (focusBp) BpAmber else EcgGreen
     ScalingLazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 20.dp, bottom = 22.dp, start = 14.dp, end = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        contentPadding = PaddingValues(top = 22.dp, bottom = 22.dp, start = 14.dp, end = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        item {
-            Text(
-                text = when {
-                    demoMode && focusBp -> "BP Demo Guide"
-                    demoMode -> "ECG Demo Guide"
-                    focusBp -> "Prepare BP (PAT)"
-                    else -> "Prepare ECG (30s)"
-                },
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = accent
-            )
-        }
-        // Simple watch diagram pointing to the top-right (Home) electrode button
-        item {
-            Canvas(modifier = Modifier.size(width = 88.dp, height = 46.dp)) {
-                val cx = size.width * 0.46f
-                val cy = size.height * 0.52f
-                val r = 18.dp.toPx()
-                // Watch strap hints
-                drawLine(Color(0xFF334155), Offset(cx, 0f), Offset(cx, cy - r), strokeWidth = 14f)
-                drawLine(Color(0xFF334155), Offset(cx, cy + r), Offset(cx, size.height), strokeWidth = 14f)
-                // Watch body
-                drawCircle(Color(0xFF1E293B), radius = r, center = Offset(cx, cy))
-                drawCircle(Color(0xFF0A0F18), radius = r - 3f, center = Offset(cx, cy))
-                // Top-right button (Home key) highlighted
-                val bx = cx + r * 0.85f
-                val by = cy - r * 0.55f
-                drawCircle(accent, radius = 5.5f, center = Offset(bx, by))
-                // Arrow pointing from right to the top-right button
-                drawLine(accent, Offset(size.width - 6f, by - 4f), Offset(bx + 7f, by), strokeWidth = 2.6f, cap = StrokeCap.Round)
-                drawCircle(accent, radius = 2.5f, center = Offset(size.width - 5f, by - 4f))
+        if (session != null) {
+            val badgeColor = when (session.rhythmStatus) {
+                RhythmStatus.SINUS_RHYTHM -> OneUiGreen
+                RhythmStatus.POSSIBLE_AFIB, RhythmStatus.POOR_RECORDING -> OneUiCoral
+                else -> OneUiAmber
+            }
+            item {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(badgeColor.copy(alpha = 0.16f))
+                        .border(1.dp, badgeColor.copy(alpha = 0.4f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (session.origin == DataOrigin.DEMO_SIMULATION) "DEMO · ${session.rhythmStatus.displayName}"
+                        else session.rhythmStatus.displayName,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = badgeColor
+                    )
+                }
+            }
+            item {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = if (focusBp && session.estimatedSystolic != null && session.estimatedDiastolic != null) {
+                            "${session.estimatedSystolic}/${session.estimatedDiastolic}"
+                        } else {
+                            "${session.heartRateBpm}"
+                        },
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = OneUiText
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = if (focusBp && session.estimatedSystolic != null) "mmHg" else "bpm",
+                        fontSize = 12.sp,
+                        color = OneUiSub,
+                        modifier = Modifier.padding(bottom = 5.dp)
+                    )
+                }
+            }
+            if (session.rhythmStatus == RhythmStatus.POOR_RECORDING) {
+                item {
+                    Text(
+                        text = "Rest arm flat, snug band & keep finger steady.",
+                        fontSize = 9.5.sp,
+                        color = OneUiAmber,
+                        textAlign = TextAlign.Center
+                    )
+                }
+                item {
+                    Text(
+                        text = "q=${(session.signalQualityScore * 100).toInt()}% · beats=${session.rPeakIndices.size}",
+                        fontSize = 8.5.sp,
+                        color = OneUiSub
+                    )
+                }
+            } else {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(OneUiCard)
+                            .border(1.dp, OneUiBorder, RoundedCornerShape(16.dp))
+                            .padding(vertical = 6.dp, horizontal = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("RMSSD", fontSize = 8.sp, color = OneUiSub)
+                            Text("${String.format(Locale.US, "%.0f", session.rmssdMs)} ms", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = OneUiText)
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("PAT", fontSize = 8.sp, color = OneUiSub)
+                            val patStr = session.patMedianMs?.let { "${String.format(Locale.US, "%.0f", it)} ms" } ?: "—"
+                            Text(patStr, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = OneUiText)
+                        }
+                    }
+                }
+            }
+            item {
+                Text(
+                    text = if (syncStatus.startsWith("Synced")) "✓ $syncStatus" else syncStatus,
+                    fontSize = 9.5.sp,
+                    color = if (syncStatus.startsWith("Synced")) OneUiGreen else OneUiSub,
+                    textAlign = TextAlign.Center
+                )
             }
         }
         item {
-            Text(
-                text = if (focusBp) {
-                    "1. Rest quietly for 5 min\n2. Snug watch at heart level\n3. Lightly touch top-right button"
-                } else {
-                    "1. Snug watch on wrist skin\n2. Rest forearm flat on table\n3. Touch top-right button (don't press)"
-                },
-                fontSize = 9.5.sp,
-                color = Color(0xFFE2E8F0),
-                textAlign = TextAlign.Center,
-                lineHeight = 13.sp
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 2.dp)) {
+                if (session?.rhythmStatus == RhythmStatus.POOR_RECORDING) {
+                    Button(
+                        onClick = onRetry,
+                        colors = ButtonDefaults.primaryButtonColors(backgroundColor = OneUiGreen, contentColor = Color.Black),
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier.size(width = 64.dp, height = 34.dp)
+                    ) {
+                        Text("Retry", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Button(
+                    onClick = onDone,
+                    colors = ButtonDefaults.primaryButtonColors(backgroundColor = OneUiCardElevated, contentColor = OneUiText),
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier.size(width = 72.dp, height = 34.dp)
+                ) {
+                    Text("Done", fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun DiagnosticsScreen(
+    sdkBridge: SamsungSensorSdkBridge,
+    sdkState: SamsungSensorSdkBridge.SdkState,
+    sdkMessage: String?,
+    hasPermissions: Boolean,
+    phoneName: String?,
+    queuedCount: Int,
+    onRequestPermissions: () -> Unit,
+    onReconnectSdk: () -> Unit,
+    onBack: () -> Unit
+) {
+    ScalingLazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 22.dp, bottom = 22.dp, start = 14.dp, end = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        item { Text("Watch & sync", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = OneUiText) }
         item {
-            Text(
-                text = "Keep both hands touching · don't talk",
-                fontSize = 8.5.sp,
-                color = MutedText,
-                textAlign = TextAlign.Center
-            )
-        }
-        item {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(top = 4.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(OneUiCard)
+                    .border(1.dp, OneUiBorder, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                Button(
-                    onClick = onBack,
-                    colors = ButtonDefaults.secondaryButtonColors(backgroundColor = SurfaceDark),
-                    modifier = Modifier.size(width = 52.dp, height = 34.dp)
-                ) {
-                    Text("Back", fontSize = 9.sp)
-                }
-                Button(
-                    onClick = onStart,
-                    colors = ButtonDefaults.primaryButtonColors(
-                        backgroundColor = if (focusBp) Color(0xFF92400E) else Color(0xFF065F46),
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier.size(width = 76.dp, height = 34.dp)
-                ) {
-                    Text("Start", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
+                val ver = sdkBridge.platformVersion?.let { " v$it" } ?: ""
+                DiagRow("SDK", "${sdkState.name}$ver", if (sdkState == SamsungSensorSdkBridge.SdkState.CONNECTED) OneUiGreen else OneUiAmber)
+                DiagRow("Sensors", if (hasPermissions) "Granted" else "Needed", if (hasPermissions) OneUiGreen else OneUiCoral)
+                DiagRow("Phone", phoneName ?: "Not linked", if (phoneName != null) OneUiGreen else OneUiSub)
+                DiagRow("Offline", "$queuedCount queued", OneUiSub)
             }
         }
+        if (!sdkMessage.isNullOrBlank()) {
+            item { Text(sdkMessage, fontSize = 9.sp, color = OneUiSub, textAlign = TextAlign.Center) }
+        }
+        item {
+            Chip(
+                onClick = onRequestPermissions,
+                label = { Text("Grant sensors", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
+                colors = ChipDefaults.primaryChipColors(backgroundColor = OneUiGreen, contentColor = Color.Black),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (sdkBridge.isSdkPresent()) {
+            item {
+                Chip(
+                    onClick = onReconnectSdk,
+                    label = { Text("Reconnect SDK", fontSize = 11.sp, color = OneUiText) },
+                    colors = ChipDefaults.secondaryChipColors(backgroundColor = OneUiCard),
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        item {
+            Button(
+                onClick = onBack,
+                colors = ButtonDefaults.secondaryButtonColors(backgroundColor = OneUiCardElevated),
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.size(width = 72.dp, height = 32.dp)
+            ) {
+                Text("Back", fontSize = 10.sp, color = OneUiText)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagRow(label: String, value: String, valueColor: Color) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, fontSize = 9.5.sp, color = OneUiSub)
+        Text(value, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = valueColor)
     }
 }
 
@@ -907,14 +1061,10 @@ private fun buildSession(
     ecgSampleRateHz: Int = 500
 ): EcgSession {
     val analysis = EcgAnalyzer.analyze(ecg, sampleRateHz = ecgSampleRateHz, mainsFrequencyHz = 50)
-    // Galaxy Watch 8 SDK may deliver EcgSet.PPG_GREEN at 100 Hz or duplicated alongside 500 Hz ECG.
-    // Infer the effective PPG rate from the sample-count ratio so PAT timing stays exact.
     val inferredPpgFs = if (ecg.isNotEmpty() && ppg.size >= 30) {
         val ratio = ppg.size.toDouble() / ecg.size.toDouble()
         (ecgSampleRateHz * ratio).toInt().coerceIn(20, 500)
-    } else {
-        100
-    }
+    } else 100
     val patMs = PatBpEstimator.extractMedianPatMs(
         rPeakIndices = analysis.rPeakIndices,
         ecgSampleRateHz = ecgSampleRateHz,
